@@ -20,11 +20,16 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36.1 build-tools;36.0.0'
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -47,7 +52,7 @@ jobs:
           sed -i "s/versionCode = [0-9]\+/versionCode = ${{ steps.ver.outputs.code }}/" app/build.gradle.kts
           sed -i "s/versionName = \"[^\"]*\"/versionName = \"${{ steps.ver.outputs.name }}\"/" app/build.gradle.kts
 
-      - name: Prepare signing keystore (if configured in GitHub Secrets)
+      - name: Prepare signing keystore
         id: sign
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -56,13 +61,16 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            echo "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > my-upload-key.jks
             echo "mode=release" >> "$GITHUB_OUTPUT"
           elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
+            echo "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > debug.keystore
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+          elif [ -f "debug.keystore.base64" ]; then
+            tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
+            echo "Using repository debug.keystore.base64 (matches AI Studio SHA-1)"
             echo "mode=debug" >> "$GITHUB_OUTPUT"
           else
-            # Fallback: generate a temporary debug keystore only for CI preview if no secret is set yet
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -79,15 +87,15 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          chmod +x gradlew || true
-          ./gradlew :app:assembleRelease --no-daemon
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
           cp app/build/outputs/apk/release/app-release.apk "clinic-queue-${{ steps.ver.outputs.tag }}.apk"
 
       - name: Build Debug APK
         if: steps.sign.outputs.mode == 'debug'
         run: |
-          chmod +x gradlew || true
-          ./gradlew :app:assembleDebug --no-daemon
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
           cp app/build/outputs/apk/debug/app-debug.apk "clinic-queue-${{ steps.ver.outputs.tag }}.apk"
 
       - name: Publish GitHub Release with APK
