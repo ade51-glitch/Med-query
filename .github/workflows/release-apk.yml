@@ -71,14 +71,8 @@ jobs:
             echo "Using repository debug.keystore.base64 (matches AI Studio SHA-1)"
             echo "mode=debug" >> "$GITHUB_OUTPUT"
           else
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "::error::Missing signing keystore! Add GitHub Secret DEBUG_KEYSTORE_BASE64 (from debug.keystore.base64) so updates install over existing apps and Google Sign-In SHA-1 matches."
+            exit 1
           fi
 
       - name: Ensure app/google-services.json is present & valid
