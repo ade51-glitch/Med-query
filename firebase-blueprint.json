@@ -1,0 +1,237 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated clinic owner or administrator profile.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "email": {
+          "type": "string",
+          "description": "Google account email address."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name from Google account."
+        },
+        "deviceId": {
+          "type": "string",
+          "description": "Last seen Android device identifier."
+        },
+        "createdAt": {
+          "type": "timestamp",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "timestamp",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "Admin": {
+      "title": "Admin",
+      "description": "Explicit administrator privilege grant document keyed by UID.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "Administrator email address."
+        },
+        "addedBy": {
+          "type": "string",
+          "description": "UID of the administrator who granted this role."
+        },
+        "createdAt": {
+          "type": "timestamp",
+          "description": "Server timestamp when the grant was created."
+        }
+      },
+      "required": ["email", "addedBy", "createdAt"]
+    },
+    "ClinicLicense": {
+      "title": "ClinicLicense",
+      "description": "Per-clinic trial, subscription status, expiry, and single-device lock record.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "email": {
+          "type": "string",
+          "description": "Owner Google account email for admin management."
+        },
+        "clinicName": {
+          "type": "string",
+          "description": "Display name of the clinic."
+        },
+        "licenseKey": {
+          "type": "string",
+          "description": "Current license or trial key assigned to the clinic."
+        },
+        "lastRedeemedCode": {
+          "type": "string",
+          "description": "Most recently redeemed one-time renewal code."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["TRIAL", "ACTIVE", "EXPIRED", "BLOCKED"],
+          "description": "License status controlling access."
+        },
+        "boundDeviceId": {
+          "type": "string",
+          "description": "Hardware-derived device ID locked to this license; empty when unbound."
+        },
+        "maxDevices": {
+          "type": "integer",
+          "description": "Maximum allowed devices (default 1)."
+        },
+        "expiresAt": {
+          "type": "timestamp",
+          "description": "Timestamp when trial or subscription expires."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Admin notes such as payment reference or phone number."
+        },
+        "createdAt": {
+          "type": "timestamp",
+          "description": "Server timestamp when license record was created."
+        },
+        "updatedAt": {
+          "type": "timestamp",
+          "description": "Server timestamp when license record was last updated."
+        },
+        "lastVerifiedAt": {
+          "type": "timestamp",
+          "description": "Server timestamp of the last online verification check."
+        }
+      },
+      "required": [
+        "userId",
+        "clinicName",
+        "licenseKey",
+        "status",
+        "boundDeviceId",
+        "maxDevices",
+        "expiresAt",
+        "createdAt",
+        "updatedAt",
+        "lastVerifiedAt"
+      ]
+    },
+    "LicenseCode": {
+      "title": "LicenseCode",
+      "description": "Admin-generated single-use license extension code.",
+      "type": "object",
+      "properties": {
+        "clinicLabel": {
+          "type": "string",
+          "description": "Intended clinic label for admin tracking."
+        },
+        "durationDays": {
+          "type": "integer",
+          "description": "Number of subscription days granted when redeemed."
+        },
+        "used": {
+          "type": "boolean",
+          "description": "Whether the code has already been redeemed."
+        },
+        "usedByUid": {
+          "type": "string",
+          "description": "UID of the user who redeemed the code, empty if unused."
+        },
+        "usedAt": {
+          "type": "timestamp",
+          "description": "Server timestamp when the code was redeemed."
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "UID of the admin who generated the code."
+        },
+        "createdAt": {
+          "type": "timestamp",
+          "description": "Server timestamp when the code was generated."
+        }
+      },
+      "required": ["clinicLabel", "durationDays", "used", "usedByUid", "createdByUid", "createdAt"]
+    },
+    "AppUpdateConfig": {
+      "title": "AppUpdateConfig",
+      "description": "Remote app version and HTTPS APK download metadata controlled by Admin.",
+      "type": "object",
+      "properties": {
+        "latestVersionCode": {
+          "type": "integer",
+          "description": "Newest published Android versionCode."
+        },
+        "latestVersionName": {
+          "type": "string",
+          "description": "Human-readable version name (e.g. 1.1)."
+        },
+        "apkUrl": {
+          "type": "string",
+          "description": "HTTPS download link to the latest APK."
+        },
+        "releaseNotes": {
+          "type": "string",
+          "description": "Short changelog shown in the update popup."
+        },
+        "forceUpdate": {
+          "type": "boolean",
+          "description": "Whether clients on older versions must update before continuing."
+        },
+        "githubRepo": {
+          "type": "string",
+          "description": "Optional GitHub repository (owner/repo) for automatic release discovery."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "UID of the admin who published the update metadata."
+        },
+        "updatedAt": {
+          "type": "timestamp",
+          "description": "Server timestamp when update config was last published."
+        }
+      },
+      "required": [
+        "latestVersionCode",
+        "latestVersionName",
+        "apkUrl",
+        "releaseNotes",
+        "forceUpdate",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    }
+  },
+  "auth": {
+    "providers": ["google.com"]
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Authenticated user profile document."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Explicit admin grants."
+    },
+    "/licenses/{licenseId}": {
+      "schema": { "$ref": "#/entities/ClinicLicense" },
+      "description": "Clinic subscription, trial, expiry, and device lock record (keyed by owner UID for self-serve trials)."
+    },
+    "/license_codes/{code}": {
+      "schema": { "$ref": "#/entities/LicenseCode" },
+      "description": "Single-use subscription extension keys generated by admin."
+    },
+    "/app_config/{docId}": {
+      "schema": { "$ref": "#/entities/AppUpdateConfig" },
+      "description": "Global app update notification configuration (docId = latest)."
+    }
+  }
+}

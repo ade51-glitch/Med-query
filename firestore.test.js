@@ -1,0 +1,372 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const {
+  initializeTestEnvironment,
+  assertSucceeds,
+  assertFails,
+} = require('@firebase/rules-unit-testing');
+
+const PROJECT_ID = 'demo-no-project';
+const DB_ID = 'ai-studio-android-clinicqu-4e7953b6-7d35-4761-8599-69551f07b8ab';
+const ADMIN_EMAIL = 'ADEButt51@gmail.com';
+const RULES = fs.readFileSync('firestore.rules', 'utf8');
+
+function hoursFromNow(h) {
+  return new Date(Date.now() + h * 3600 * 1000);
+}
+function daysFromNow(d) {
+  return new Date(Date.now() + d * 24 * 3600 * 1000);
+}
+function pastTime() {
+  return new Date(Date.now() - 5000);
+}
+
+function makeTrialDoc(uid, overrides = {}) {
+  return {
+    userId: uid,
+    email: `${uid}@clinic.test`,
+    clinicName: "Dr Ali's Clinic",
+    licenseKey: 'TRIAL-1234',
+    lastRedeemedCode: '',
+    status: 'TRIAL',
+    boundDeviceId: 'dev-android-001',
+    maxDevices: 1,
+    expiresAt: daysFromNow(14),
+    notes: '',
+    createdAt: pastTime(),
+    updatedAt: pastTime(),
+    lastVerifiedAt: pastTime(),
+    ...overrides,
+  };
+}
+
+let testEnv;
+
+test.before(async () => {
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      host: '127.0.0.1',
+      port: 8085,
+      rules: RULES,
+    },
+  });
+});
+
+test.after(async () => {
+  if (testEnv) await testEnv.cleanup();
+});
+
+test.beforeEach(async () => {
+  await testEnv.clearFirestore();
+});
+
+test('unauthenticated users cannot read or write any collection', async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore(DB_ID);
+  await assertFails(unauth.collection('licenses').doc('alice').get());
+  await assertFails(unauth.collection('licenses').get());
+  await assertFails(unauth.collection('users').doc('alice').get());
+  await assertFails(unauth.collection('license_codes').doc('CQ-ABCD-1234').get());
+  await assertFails(unauth.collection('licenses').doc('alice').set(makeTrialDoc('alice')));
+});
+
+test('owner can create own 14-day trial and read it back', async () => {
+  const alice = testEnv.authenticatedContext('alice', { email: 'alice@test.com', email_verified: true }).firestore(DB_ID);
+  await assertSucceeds(alice.collection('licenses').doc('alice').set(makeTrialDoc('alice')));
+  await assertSucceeds(alice.collection('licenses').doc('alice').get());
+  // Owner can list only when filtered by their own userId
+  await assertSucceeds(alice.collection('licenses').where('userId', '==', 'alice').get());
+  // Unfiltered list is denied for non-admin
+  await assertFails(alice.collection('licenses').get());
+});
+
+test('owner cannot create tampered trial (long expiry, ACTIVE status, or other UID)', async () => {
+  const alice = testEnv.authenticatedContext('alice', { email: 'alice@test.com', email_verified: true }).firestore(DB_ID);
+  // 365-day trial denied
+  await assertFails(
+    alice.collection('licenses').doc('alice').set(makeTrialDoc('alice', { expiresAt: daysFromNow(365) }))
+  );
+  // Self-assigned ACTIVE status denied
+  await assertFails(
+    alice.collection('licenses').doc('alice').set(makeTrialDoc('alice', { status: 'ACTIVE' }))
+  );
+  // Creating license under someone else's doc ID denied
+  await assertFails(
+    alice.collection('licenses').doc('bob').set(makeTrialDoc('bob'))
+  );
+  // Spoofing maxDevices > 1 denied
+  await assertFails(
+    alice.collection('licenses').doc('alice').set(makeTrialDoc('alice', { maxDevices: 5 }))
+  );
+  // Future createdAt timestamp denied
+  await assertFails(
+    alice.collection('licenses').doc('alice').set(makeTrialDoc('alice', { createdAt: hoursFromNow(2) }))
+  );
+});
+
+test('single-device lock prevents owner from changing boundDeviceId once set', async () => {
+  const alice = testEnv.authenticatedContext('alice', { email: 'alice@test.com', email_verified: true }).firestore(DB_ID);
+  // Create initially unbound
+  await assertSucceeds(
+    alice.collection('licenses').doc('alice').set(makeTrialDoc('alice', { boundDeviceId: '' }))
+  );
+  // First bind succeeds
+  await assertSucceeds(
+    alice.collection('licenses').doc('alice').update({
+      boundDeviceId: 'device-AAA',
+      updatedAt: pastTime(),
+      lastVerifiedAt: pastTime(),
+    })
+  );
+  // Re-binding to a second device fails!
+  await assertFails(
+    alice.collection('licenses').doc('alice').update({
+      boundDeviceId: 'device-BBB',
+      updatedAt: pastTime(),
+      lastVerifiedAt: pastTime(),
+    })
+  );
+  // Clearing boundDeviceId by owner fails!
+  await assertFails(
+    alice.collection('licenses').doc('alice').update({
+      boundDeviceId: '',
+      updatedAt: pastTime(),
+      lastVerifiedAt: pastTime(),
+    })
+  );
+  // Same device heartbeat + clinicName update succeeds
+  await assertSucceeds(
+    alice.collection('licenses').doc('alice').update({
+      clinicName: 'City Care Clinic',
+      updatedAt: pastTime(),
+      lastVerifiedAt: pastTime(),
+    })
+  );
+});
+
+test('owner cannot self-extend expiresAt or unblock status', async () => {
+  const alice = testEnv.authenticatedContext('alice', { email: 'alice@test.com', email_verified: true }).firestore(DB_ID);
+  await assertSucceeds(alice.collection('licenses').doc('alice').set(makeTrialDoc('alice')));
+  await assertFails(
+    alice.collection('licenses').doc('alice').update({
+      expiresAt: daysFromNow(30),
+      updatedAt: pastTime(),
+    })
+  );
+  await assertFails(
+    alice.collection('licenses').doc('alice').update({
+      status: 'ACTIVE',
+      updatedAt: pastTime(),
+    })
+  );
+});
+
+test('cross-user read/write isolation is strictly enforced', async () => {
+  const alice = testEnv.authenticatedContext('alice', { email: 'alice@test.com', email_verified: true }).firestore(DB_ID);
+  await assertSucceeds(alice.collection('licenses').doc('alice').set(makeTrialDoc('alice')));
+  await assertSucceeds(alice.collection('users').doc('alice').set({
+    userId: 'alice',
+    email: 'alice@test.com',
+    displayName: 'Dr Alice',
+    deviceId: 'dev-1',
+    createdAt: pastTime(),
+    updatedAt: pastTime(),
+  }));
+
+  const bob = testEnv.authenticatedContext('bob', { email: 'bob@test.com', email_verified: true }).firestore(DB_ID);
+  await assertFails(bob.collection('licenses').doc('alice').get());
+  await assertFails(bob.collection('licenses').doc('alice').update({ clinicName: 'Hacked' }));
+  await assertFails(bob.collection('licenses').where('userId', '==', 'alice').get());
+  await assertFails(bob.collection('users').doc('alice').get());
+});
+
+test('verified admin can list, extend, block, and reset device lock; spoofed unverified admin is denied', async () => {
+  const alice = testEnv.authenticatedContext('alice', { email: 'alice@test.com', email_verified: true }).firestore(DB_ID);
+  await assertSucceeds(alice.collection('licenses').doc('alice').set(makeTrialDoc('alice')));
+
+  // Spoofed admin with email_verified: false is DENIED
+  const fakeAdmin = testEnv.authenticatedContext('fakeAdmin', {
+    email: ADMIN_EMAIL,
+    email_verified: false,
+  }).firestore(DB_ID);
+  await assertFails(fakeAdmin.collection('licenses').get());
+  await assertFails(fakeAdmin.collection('licenses').doc('alice').update({ status: 'ACTIVE', updatedAt: pastTime() }));
+
+  // Real verified admin succeeds (case-insensitive email check)
+  const admin = testEnv.authenticatedContext('realAdmin', {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore(DB_ID);
+  await assertSucceeds(admin.collection('licenses').get());
+  await assertSucceeds(
+    admin.collection('licenses').doc('alice').update({
+      status: 'ACTIVE',
+      expiresAt: daysFromNow(365),
+      boundDeviceId: '',
+      notes: 'Paid via Easypaisa',
+      updatedAt: pastTime(),
+    })
+  );
+  await assertSucceeds(
+    admin.collection('licenses').doc('alice').update({
+      status: 'BLOCKED',
+      updatedAt: pastTime(),
+    })
+  );
+});
+
+test('admin-generated license code can be atomically redeemed once by owner', async () => {
+  const admin = testEnv.authenticatedContext('realAdmin', {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore(DB_ID);
+  const alice = testEnv.authenticatedContext('alice', {
+    email: 'alice@test.com',
+    email_verified: true,
+  }).firestore(DB_ID);
+
+  // Alice creates trial
+  await assertSucceeds(alice.collection('licenses').doc('alice').set(makeTrialDoc('alice')));
+
+  // Non-admin cannot create or list codes
+  await assertFails(alice.collection('license_codes').get());
+  await assertFails(
+    alice.collection('license_codes').doc('CQ-HACK-9999').set({
+      clinicLabel: 'Evil',
+      durationDays: 365,
+      used: false,
+      usedByUid: '',
+      createdByUid: 'alice',
+      createdAt: pastTime(),
+    })
+  );
+
+  // Admin creates a 30-day renewal code
+  await assertSucceeds(
+    admin.collection('license_codes').doc('CQ-RENEW-30D1').set({
+      clinicLabel: "Dr Ali's Clinic",
+      durationDays: 30,
+      used: false,
+      usedByUid: '',
+      createdByUid: 'realAdmin',
+      createdAt: pastTime(),
+    })
+  );
+
+  // Alice atomically redeems the code for 30 days
+  const batch = alice.batch();
+  batch.update(alice.collection('license_codes').doc('CQ-RENEW-30D1'), {
+    used: true,
+    usedByUid: 'alice',
+    usedAt: pastTime(),
+  });
+  batch.update(alice.collection('licenses').doc('alice'), {
+    status: 'ACTIVE',
+    licenseKey: 'CQ-RENEW-30D1',
+    lastRedeemedCode: 'CQ-RENEW-30D1',
+    expiresAt: daysFromNow(44), // 14 remaining + 30 days
+    updatedAt: pastTime(),
+    lastVerifiedAt: pastTime(),
+  });
+  await assertSucceeds(batch.commit());
+
+  // Re-using the same code fails!
+  const replay = alice.batch();
+  replay.update(alice.collection('license_codes').doc('CQ-RENEW-30D1'), {
+    used: true,
+    usedByUid: 'alice',
+    usedAt: pastTime(),
+  });
+  replay.update(alice.collection('licenses').doc('alice'), {
+    status: 'ACTIVE',
+    licenseKey: 'CQ-RENEW-30D1',
+    lastRedeemedCode: 'CQ-RENEW-30D1',
+    expiresAt: daysFromNow(74),
+    updatedAt: pastTime(),
+    lastVerifiedAt: pastTime(),
+  });
+  await assertFails(replay.commit());
+});
+
+test('blocked owner cannot redeem a license code to self-unblock', async () => {
+  const admin = testEnv.authenticatedContext('realAdmin', {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore(DB_ID);
+  await assertSucceeds(admin.collection('licenses').doc('alice').set(
+    makeTrialDoc('alice', { status: 'BLOCKED' })
+  ));
+  await assertSucceeds(admin.collection('license_codes').doc('CQ-SAVE-30D1').set({
+    clinicLabel: "Dr Ali's Clinic",
+    durationDays: 30,
+    used: false,
+    usedByUid: '',
+    createdByUid: 'realAdmin',
+    createdAt: pastTime(),
+  }));
+
+  const alice = testEnv.authenticatedContext('alice', {
+    email: 'alice@test.com',
+    email_verified: true,
+  }).firestore(DB_ID);
+
+  const batch = alice.batch();
+  batch.update(alice.collection('license_codes').doc('CQ-SAVE-30D1'), {
+    used: true,
+    usedByUid: 'alice',
+    usedAt: pastTime(),
+  });
+  batch.update(alice.collection('licenses').doc('alice'), {
+    status: 'ACTIVE',
+    licenseKey: 'CQ-SAVE-30D1',
+    lastRedeemedCode: 'CQ-SAVE-30D1',
+    expiresAt: daysFromNow(30),
+    updatedAt: pastTime(),
+    lastVerifiedAt: pastTime(),
+  });
+  await assertFails(batch.commit());
+});
+
+test('app_config/latest allows signed-in reads and admin-only HTTPS updates', async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore(DB_ID);
+  const alice = testEnv.authenticatedContext('alice', { email: 'alice@test.com', email_verified: true }).firestore(DB_ID);
+  const admin = testEnv.authenticatedContext('realAdmin', { email: ADMIN_EMAIL, email_verified: true }).firestore(DB_ID);
+
+  const validUpdate = {
+    latestVersionCode: 2,
+    latestVersionName: '1.1',
+    apkUrl: 'https://example.com/clinic-queue-v1.1.apk',
+    releaseNotes: 'Bug fixes and faster TV audio sync.',
+    forceUpdate: false,
+    githubRepo: 'myuser/clinic-queue',
+    updatedByUid: 'realAdmin',
+    updatedAt: pastTime(),
+  };
+
+  // Non-admin cannot write
+  await assertFails(alice.collection('app_config').doc('latest').set(validUpdate));
+  // Admin cannot publish insecure http:// URL
+  await assertFails(admin.collection('app_config').doc('latest').set({
+    ...validUpdate,
+    apkUrl: 'http://insecure.example.com/app.apk',
+  }));
+  // Admin cannot publish invalid githubRepo string
+  await assertFails(admin.collection('app_config').doc('latest').set({
+    ...validUpdate,
+    githubRepo: 'not a valid repo!!',
+  }));
+  // Admin publishes valid HTTPS update with githubRepo
+  await assertSucceeds(admin.collection('app_config').doc('latest').set(validUpdate));
+  // Unauth cannot read
+  await assertFails(unauth.collection('app_config').doc('latest').get());
+  // Signed-in user can read single latest doc, cannot list
+  await assertSucceeds(alice.collection('app_config').doc('latest').get());
+  await assertFails(alice.collection('app_config').get());
+  // Delete always denied
+  await assertFails(admin.collection('app_config').doc('latest').delete());
+});
+

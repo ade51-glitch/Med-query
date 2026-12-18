@@ -1,0 +1,6 @@
+{
+  "name": "Clinic Queue",
+  "description": "Real-time Clinic & Doctor Token Queue Management app with synchronized Mobile Controller, Waiting Area TV Display, and Urdu/English voice announcements.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,83 @@
+package com.example.data.model
+
+enum class TokenStatus {
+    WAITING,
+    SERVING,
+    DONE,
+    NO_SHOW
+}
+
+enum class ServiceCategory(val displayName: String) {
+    DOCTOR("Doctor"),
+    LAB("Lab"),
+    PHARMACY("Pharmacy");
+
+    companion object {
+        fun fromString(value: String): ServiceCategory =
+            entries.firstOrNull { it.displayName.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: DOCTOR
+    }
+}
+
+enum class VoiceLanguage(val label: String, val shortLabel: String) {
+    URDU("Urdu", "اردو"),
+    ENGLISH("English", "EN"),
+    BILINGUAL("Bilingual (Urdu + English)", "اردو + EN")
+}
+
+enum class DisplayMode(val label: String) {
+    MOBILE_CONTROLLER("Mobile"),
+    TV_DISPLAY("TV Display"),
+    SPLIT_SCREEN("Split Demo")
+}
+
+enum class ControllerTab(val label: String) {
+    TOKENS("Tokens"),
+    CALL("Call"),
+    QUEUE("Queue"),
+    MORE("More")
+}
+
+data class TokenItem(
+    val id: Long = 0,
+    val tokenNumber: Int,
+    val patientName: String = "",
+    val category: ServiceCategory,
+    val deskId: Long,
+    val deskName: String,
+    val urduDeskName: String = "",
+    val status: TokenStatus,
+    val issuedAtMillis: Long,
+    val calledAtMillis: Long? = null,
+    val completedAtMillis: Long? = null
+)
+
+data class DeskRoom(
+    val id: Long = 0,
+    val name: String,
+    val urduName: String = "",
+    val category: ServiceCategory
+)
+
+data class ClinicSettings(
+    val clinicName: String = "My Clinic",
+    val activeDeskId: Long = 1L,
+    val nextTokenNumber: Int = 1,
+    val voiceLanguage: VoiceLanguage = VoiceLanguage.URDU,
+    val voiceSpeed: Float = 0.95f,
+    val chimeEnabled: Boolean = true,
+    val speakOnMobileController: Boolean = false
+)
+
+data class CallAnnouncementEvent(
+    val eventId: Long = System.nanoTime(),
+    val tokenNumber: Int,
+    val roomName: String,
+    val urduRoomName: String = roomName,
+    val category: ServiceCategory,
+    val isRepeatCall: Boolean = false,
+    val voiceLanguage: VoiceLanguage,
+    val voiceSpeed: Float,
+    val chimeEnabled: Boolean,
+    val remoteAudioUrl: String? = null
+)

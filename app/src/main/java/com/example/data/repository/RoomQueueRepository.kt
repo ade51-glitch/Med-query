@@ -1,0 +1,446 @@
+package com.example.data.repository
+
+import com.example.data.local.ClinicConfigDao
+import com.example.data.local.ClinicConfigEntity
+import com.example.data.local.DeskDao
+import com.example.data.local.DeskEntity
+import com.example.data.local.TokenDao
+import com.example.data.local.TokenEntity
+import com.example.data.model.CallAnnouncementEvent
+import com.example.data.model.ClinicSettings
+import com.example.data.model.DeskRoom
+import com.example.data.model.ServiceCategory
+import com.example.data.model.TokenItem
+import com.example.data.model.TokenStatus
+import com.example.data.model.VoiceLanguage
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+class RoomQueueRepository(
+    private val tokenDao: TokenDao,
+    private val deskDao: DeskDao,
+    private val configDao: ClinicConfigDao
+) : QueueRepository {
+
+    private val mutex = Mutex()
+
+    private val _announcements = MutableSharedFlow<CallAnnouncementEvent>(extraBufferCapacity = 16)
+    override val announcements: SharedFlow<CallAnnouncementEvent> = _announcements.asSharedFlow()
+
+    override val tokensFlow: Flow<List<TokenItem>> =
+        tokenDao.observeAllTokens().map { list -> list.map { it.toModel() } }
+
+    override val desksFlow: Flow<List<DeskRoom>> =
+        deskDao.observeAllDesks().map { list -> list.map { it.toModel() } }
+
+    override val settingsFlow: Flow<ClinicSettings> =
+        configDao.observeConfig().map { it?.toModel() ?: ClinicSettings() }
+
+    override suspend fun ensureSeeded(initialClinicName: String) {
+        mutex.withLock {
+            if (deskDao.getDeskCount() == 0) {
+                deskDao.insertDesks(
+                    listOf(
+                        DeskEntity(
+                            id = 1,
+                            name = "Doctor Room 1",
+                            urduName = "ڈاکٹر روم 1",
+                            category = ServiceCategory.DOCTOR.displayName
+                        ),
+                        DeskEntity(
+                            id = 2,
+                            name = "Diagnostic Lab",
+                            urduName = "لیبارٹری",
+                            category = ServiceCategory.LAB.displayName
+                        ),
+                        DeskEntity(
+                            id = 3,
+                            name = "Pharmacy",
+                            urduName = "فارمیسی",
+                            category = ServiceCategory.PHARMACY.displayName
+                        )
+                    )
+                )
+            }
+
+            if (configDao.getConfig() == null) {
+                val safeName = initialClinicName.trim().ifBlank { "My Clinic" }
+                configDao.saveConfig(
+                    ClinicConfigEntity(
+                        id = 1,
+                        clinicName = safeName,
+                        activeDeskId = 1L,
+                        nextTokenNumber = 1,
+                        voiceLanguage = VoiceLanguage.URDU.name,
+                        voiceSpeed = 0.95f,
+                        chimeEnabled = true,
+                        speakOnMobileController = false
+                    )
+                )
+            }
+        }
+    }
+
+    private suspend fun currentConfig(): ClinicConfigEntity =
+        configDao.getConfig() ?: ClinicConfigEntity().also { configDao.saveConfig(it) }
+
+    private suspend fun activeDesk(config: ClinicConfigEntity): DeskEntity {
+        return deskDao.getDeskById(config.activeDeskId)
+            ?: deskDao.getFirstDesk()
+            ?: DeskEntity(
+                id = 1L,
+                name = "Doctor Room 1",
+                urduName = "ڈاکٹر روم 1",
+                category = ServiceCategory.DOCTOR.displayName
+            )
+    }
+
+    private fun emitAnnouncement(token: TokenEntity, config: ClinicConfigEntity, isRepeat: Boolean) {
+        val spokenUrduRoom = token.urduDeskName.ifBlank { token.deskName }
+        _announcements.tryEmit(
+            CallAnnouncementEvent(
+                tokenNumber = token.tokenNumber,
+                roomName = token.deskName,
+                urduRoomName = spokenUrduRoom,
+                category = ServiceCategory.fromString(token.category),
+                isRepeatCall = isRepeat,
+                voiceLanguage = VoiceLanguage.entries.firstOrNull { it.name == config.voiceLanguage }
+                    ?: VoiceLanguage.URDU,
+                voiceSpeed = config.voiceSpeed,
+                chimeEnabled = config.chimeEnabled
+            )
+        )
+    }
+
+    override suspend fun callNextToken(filterByActiveDesk: Boolean): TokenItem? = mutex.withLock {
+        val now = System.currentTimeMillis()
+        val config = currentConfig()
+        val desk = activeDesk(config)
+
+        val current = tokenDao.getCurrentServing()
+        if (current != null) {
+            tokenDao.updateToken(
+                current.copy(
+                    status = TokenStatus.DONE.name,
+                    completedAtMillis = now
+                )
+            )
+        }
+
+        val next = if (filterByActiveDesk) {
+            tokenDao.observeAllTokens().first()
+                .filter { it.status == TokenStatus.WAITING.name && it.deskId == desk.id }
+                .minWithOrNull(compareBy<TokenEntity> { it.tokenNumber }.thenBy { it.id })
+                ?: tokenDao.getNextWaiting()
+        } else {
+            tokenDao.getNextWaiting()
+        } ?: return@withLock null
+
+        val promoted = next.copy(
+            status = TokenStatus.SERVING.name,
+            deskId = desk.id,
+            deskName = desk.name,
+            urduDeskName = desk.urduName,
+            calledAtMillis = now,
+            completedAtMillis = null
+        )
+        tokenDao.updateToken(promoted)
+        emitAnnouncement(promoted, config, isRepeat = false)
+        promoted.toModel()
+    }
+
+    override suspend fun callAgain() {
+        mutex.withLock {
+            val config = currentConfig()
+            val current = tokenDao.getCurrentServing() ?: return@withLock
+            emitAnnouncement(current, config, isRepeat = true)
+        }
+    }
+
+    override suspend fun markCurrentDone() {
+        mutex.withLock {
+            val now = System.currentTimeMillis()
+            val current = tokenDao.getCurrentServing() ?: return@withLock
+            tokenDao.updateToken(
+                current.copy(
+                    status = TokenStatus.DONE.name,
+                    completedAtMillis = now
+                )
+            )
+        }
+    }
+
+    override suspend fun markCurrentNoShow() {
+        mutex.withLock {
+            val now = System.currentTimeMillis()
+            val current = tokenDao.getCurrentServing() ?: return@withLock
+            tokenDao.updateToken(
+                current.copy(
+                    status = TokenStatus.NO_SHOW.name,
+                    completedAtMillis = now
+                )
+            )
+        }
+    }
+
+    override suspend fun callSpecificNumber(tokenNumber: Int): TokenItem = mutex.withLock {
+        val now = System.currentTimeMillis()
+        val config = currentConfig()
+        val desk = activeDesk(config)
+
+        val current = tokenDao.getCurrentServing()
+        if (current != null && current.tokenNumber != tokenNumber) {
+            tokenDao.updateToken(
+                current.copy(
+                    status = TokenStatus.DONE.name,
+                    completedAtMillis = now
+                )
+            )
+        }
+
+        val existing = tokenDao.findByTokenNumber(tokenNumber)
+        val served = if (existing != null) {
+            val updated = existing.copy(
+                status = TokenStatus.SERVING.name,
+                deskId = desk.id,
+                deskName = desk.name,
+                urduDeskName = desk.urduName,
+                calledAtMillis = now,
+                completedAtMillis = null
+            )
+            tokenDao.updateToken(updated)
+            updated
+        } else {
+            val inserted = TokenEntity(
+                tokenNumber = tokenNumber,
+                category = desk.category,
+                deskId = desk.id,
+                deskName = desk.name,
+                urduDeskName = desk.urduName,
+                status = TokenStatus.SERVING.name,
+                issuedAtMillis = now,
+                calledAtMillis = now
+            )
+            val newId = tokenDao.insertToken(inserted)
+            if (tokenNumber >= config.nextTokenNumber) {
+                configDao.saveConfig(config.copy(nextTokenNumber = tokenNumber + 1))
+            }
+            inserted.copy(id = newId)
+        }
+
+        emitAnnouncement(served, config, isRepeat = false)
+        served.toModel()
+    }
+
+    override suspend fun callTokenById(tokenId: Long): TokenItem? = mutex.withLock {
+        val now = System.currentTimeMillis()
+        val config = currentConfig()
+        val desk = activeDesk(config)
+        val target = tokenDao.findById(tokenId) ?: return@withLock null
+
+        val current = tokenDao.getCurrentServing()
+        if (current != null && current.id != tokenId) {
+            tokenDao.updateToken(
+                current.copy(
+                    status = TokenStatus.DONE.name,
+                    completedAtMillis = now
+                )
+            )
+        }
+
+        val updated = target.copy(
+            status = TokenStatus.SERVING.name,
+            deskId = desk.id,
+            deskName = desk.name,
+            urduDeskName = desk.urduName,
+            calledAtMillis = now,
+            completedAtMillis = null
+        )
+        tokenDao.updateToken(updated)
+        emitAnnouncement(updated, config, isRepeat = false)
+        updated.toModel()
+    }
+
+    override suspend fun recallTokenToQueue(tokenId: Long) {
+        mutex.withLock {
+            val target = tokenDao.findById(tokenId) ?: return@withLock
+            tokenDao.updateToken(
+                target.copy(
+                    status = TokenStatus.WAITING.name,
+                    calledAtMillis = null,
+                    completedAtMillis = null
+                )
+            )
+        }
+    }
+
+    override suspend fun markTokenNoShow(tokenId: Long) {
+        mutex.withLock {
+            val target = tokenDao.findById(tokenId) ?: return@withLock
+            tokenDao.updateToken(
+                target.copy(
+                    status = TokenStatus.NO_SHOW.name,
+                    completedAtMillis = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    override suspend fun issueNewToken(
+        category: ServiceCategory,
+        desk: DeskRoom,
+        patientName: String
+    ): TokenItem = mutex.withLock {
+        val now = System.currentTimeMillis()
+        val config = currentConfig()
+        val number = config.nextTokenNumber
+
+        val entity = TokenEntity(
+            tokenNumber = number,
+            patientName = patientName.trim(),
+            category = category.displayName,
+            deskId = desk.id,
+            deskName = desk.name,
+            urduDeskName = desk.urduName,
+            status = TokenStatus.WAITING.name,
+            issuedAtMillis = now
+        )
+        val id = tokenDao.insertToken(entity)
+        configDao.saveConfig(config.copy(nextTokenNumber = number + 1))
+        entity.copy(id = id).toModel()
+    }
+
+    override suspend fun resetDailyCounter(clearExistingTokens: Boolean) {
+        mutex.withLock {
+            val config = currentConfig()
+            if (clearExistingTokens) {
+                tokenDao.clearAllTokens()
+            }
+            configDao.saveConfig(config.copy(nextTokenNumber = 1))
+        }
+    }
+
+    override suspend fun setActiveDesk(deskId: Long) {
+        mutex.withLock {
+            val config = currentConfig()
+            configDao.saveConfig(config.copy(activeDeskId = deskId))
+        }
+    }
+
+    override suspend fun addDesk(name: String, urduName: String, category: ServiceCategory) {
+        mutex.withLock {
+            val trimmed = name.trim()
+            if (trimmed.isNotEmpty()) {
+                deskDao.insertDesk(
+                    DeskEntity(
+                        name = trimmed,
+                        urduName = urduName.trim(),
+                        category = category.displayName
+                    )
+                )
+            }
+        }
+    }
+
+    override suspend fun updateDesk(desk: DeskRoom) {
+        mutex.withLock {
+            val trimmed = desk.name.trim()
+            if (trimmed.isNotEmpty()) {
+                deskDao.updateDesk(
+                    DeskEntity(
+                        id = desk.id,
+                        name = trimmed,
+                        urduName = desk.urduName.trim(),
+                        category = desk.category.displayName
+                    )
+                )
+            }
+        }
+    }
+
+    override suspend fun deleteDesk(deskId: Long) {
+        mutex.withLock {
+            if (deskDao.getDeskCount() <= 1) return@withLock
+            deskDao.deleteDeskById(deskId)
+            val config = currentConfig()
+            if (config.activeDeskId == deskId) {
+                val fallback = deskDao.getFirstDesk()
+                if (fallback != null) {
+                    configDao.saveConfig(config.copy(activeDeskId = fallback.id))
+                }
+            }
+        }
+    }
+
+    override suspend fun updateClinicName(name: String) {
+        mutex.withLock {
+            val trimmed = name.trim()
+            if (trimmed.isNotEmpty()) {
+                val config = currentConfig()
+                configDao.saveConfig(config.copy(clinicName = trimmed))
+            }
+        }
+    }
+
+    override suspend fun updateVoiceLanguage(language: VoiceLanguage) {
+        mutex.withLock {
+            val config = currentConfig()
+            configDao.saveConfig(config.copy(voiceLanguage = language.name))
+        }
+    }
+
+    override suspend fun updateVoiceSpeed(speed: Float) {
+        mutex.withLock {
+            val config = currentConfig()
+            configDao.saveConfig(config.copy(voiceSpeed = speed.coerceIn(0.6f, 1.4f)))
+        }
+    }
+
+    override suspend fun updateChimeEnabled(enabled: Boolean) {
+        mutex.withLock {
+            val config = currentConfig()
+            configDao.saveConfig(config.copy(chimeEnabled = enabled))
+        }
+    }
+
+    override suspend fun updateSpeakOnMobileController(enabled: Boolean) {
+        mutex.withLock {
+            val config = currentConfig()
+            configDao.saveConfig(config.copy(speakOnMobileController = enabled))
+        }
+    }
+
+    override suspend fun triggerTestAnnouncement() {
+        mutex.withLock {
+            val config = currentConfig()
+            val desk = activeDesk(config)
+            val current = tokenDao.getCurrentServing()
+            val tokenNumber = current?.tokenNumber ?: (config.nextTokenNumber - 1).coerceAtLeast(1)
+            val roomName = current?.deskName ?: desk.name
+            val urduRoomName = current?.urduDeskName?.ifBlank { roomName }
+                ?: desk.urduName.ifBlank { roomName }
+            val category = current?.let { ServiceCategory.fromString(it.category) }
+                ?: ServiceCategory.fromString(desk.category)
+
+            _announcements.tryEmit(
+                CallAnnouncementEvent(
+                    tokenNumber = tokenNumber,
+                    roomName = roomName,
+                    urduRoomName = urduRoomName,
+                    category = category,
+                    isRepeatCall = true,
+                    voiceLanguage = VoiceLanguage.entries.firstOrNull { it.name == config.voiceLanguage }
+                        ?: VoiceLanguage.URDU,
+                    voiceSpeed = config.voiceSpeed,
+                    chimeEnabled = config.chimeEnabled
+                )
+            )
+        }
+    }
+}
