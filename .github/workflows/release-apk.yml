@@ -32,8 +32,11 @@ jobs:
       - name: Compute auto version
         id: ver
         run: |
-          CODE=$((1 + GITHUB_RUN_NUMBER))
-          NAME="1.${GITHUB_RUN_NUMBER}"
+          BASE_CODE=$(grep -oE 'versionCode = [0-9]+' app/build.gradle.kts | grep -oE '[0-9]+' | head -n1)
+          BASE_CODE=${BASE_CODE:-1}
+          CODE=$((BASE_CODE + GITHUB_RUN_NUMBER))
+          MINOR=$((CODE - 1))
+          NAME="1.${MINOR}"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "tag=v${NAME}" >> "$GITHUB_OUTPUT"
