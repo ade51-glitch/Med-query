@@ -8,10 +8,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.ConfirmationNumber
 import androidx.compose.material.icons.outlined.FormatListNumbered
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.ConfirmationNumber
 import androidx.compose.material.icons.rounded.FormatListNumbered
@@ -30,11 +32,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ControllerTab
 import com.example.data.model.DeskRoom
+import com.example.data.model.ExpenseCategory
+import com.example.data.model.IssueTokenRequest
 import com.example.data.model.PaymentMethod
-import com.example.data.model.PaymentStatus
+import com.example.data.model.PaymentUpdateRequest
 import com.example.data.model.ServiceCategory
 import com.example.data.model.VoiceLanguage
 import com.example.ui.components.DeskPickerBottomSheet
@@ -59,11 +64,16 @@ fun MobileControllerScreen(
     onCallTokenById: (Long) -> Unit,
     onRecallToken: (Long) -> Unit,
     onMarkTokenNoShow: (Long) -> Unit,
-    onIssueToken: (ServiceCategory, DeskRoom, String, Int, PaymentStatus, PaymentMethod) -> Unit,
-    onUpdateTokenPayment: (Long, Int, PaymentStatus, PaymentMethod) -> Unit,
+    onIssueToken: (IssueTokenRequest) -> Unit,
+    onUpdateTokenPayment: (PaymentUpdateRequest) -> Unit,
+    onAddExpense: (String, ExpenseCategory, Int, PaymentMethod, String) -> Unit = { _, _, _, _, _ -> },
+    onDeleteExpense: (Long) -> Unit = {},
+    onSaveDailyClosing: (String, Int, Int, String) -> Unit = { _, _, _, _ -> },
+    onDeleteClosing: (String) -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
     onResetCounter: (Boolean) -> Unit,
     onSetActiveDesk: (Long) -> Unit,
-    onAddDesk: (String, String, ServiceCategory) -> Unit,
+    onAddDesk: (String, String, ServiceCategory, Int?, Int?) -> Unit,
     onUpdateDesk: (DeskRoom) -> Unit,
     onDeleteDesk: (Long) -> Unit,
     onUpdateClinicName: (String) -> Unit,
@@ -113,6 +123,7 @@ fun MobileControllerScreen(
                         ControllerTab.TOKENS -> if (selected) Icons.Rounded.ConfirmationNumber else Icons.Outlined.ConfirmationNumber
                         ControllerTab.CALL -> if (selected) Icons.Rounded.Campaign else Icons.Outlined.Campaign
                         ControllerTab.QUEUE -> if (selected) Icons.Rounded.FormatListNumbered else Icons.Outlined.FormatListNumbered
+                        ControllerTab.ACCOUNTS -> if (selected) Icons.Rounded.AccountBalanceWallet else Icons.Outlined.AccountBalanceWallet
                         ControllerTab.MORE -> if (selected) Icons.Rounded.Settings else Icons.Outlined.Settings
                     }
                     NavigationBarItem(
@@ -127,7 +138,10 @@ fun MobileControllerScreen(
                         label = {
                             Text(
                                 text = tab.label,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
                         colors = NavigationBarItemDefaults.colors(
@@ -182,6 +196,16 @@ fun MobileControllerScreen(
                         onUpdateTokenPayment = onUpdateTokenPayment
                     )
 
+                    ControllerTab.ACCOUNTS -> AccountsTabScreen(
+                        state = state,
+                        onUpdateTokenPayment = onUpdateTokenPayment,
+                        onAddExpense = onAddExpense,
+                        onDeleteExpense = onDeleteExpense,
+                        onSaveDailyClosing = onSaveDailyClosing,
+                        onDeleteClosing = onDeleteClosing,
+                        onShowMessage = onShowMessage
+                    )
+
                     ControllerTab.MORE -> MoreTabScreen(
                         state = state,
                         onUpdateClinicName = onUpdateClinicName,
@@ -214,7 +238,7 @@ fun MobileControllerScreen(
             desks = state.desks,
             activeDeskId = state.activeDesk.id,
             onSelectDesk = onSetActiveDesk,
-            onAddDesk = onAddDesk,
+            onAddDesk = { name, urduName, category -> onAddDesk(name, urduName, category, null, null) },
             onDismiss = { showDeskPicker = false }
         )
     }

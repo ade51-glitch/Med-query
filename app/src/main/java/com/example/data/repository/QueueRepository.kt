@@ -2,7 +2,10 @@ package com.example.data.repository
 
 import com.example.data.model.CallAnnouncementEvent
 import com.example.data.model.ClinicSettings
+import com.example.data.model.DailyClosingRecord
 import com.example.data.model.DeskRoom
+import com.example.data.model.ExpenseCategory
+import com.example.data.model.ExpenseItem
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentStatus
 import com.example.data.model.ServiceCategory
@@ -20,6 +23,8 @@ interface QueueRepository {
     val tokensFlow: Flow<List<TokenItem>>
     val desksFlow: Flow<List<DeskRoom>>
     val settingsFlow: Flow<ClinicSettings>
+    val expensesFlow: Flow<List<ExpenseItem>>
+    val closingsFlow: Flow<List<DailyClosingRecord>>
     val announcements: SharedFlow<CallAnnouncementEvent>
 
     suspend fun ensureSeeded(initialClinicName: String = "My Clinic")
@@ -37,18 +42,45 @@ interface QueueRepository {
         patientName: String = "",
         feeAmount: Int = 0,
         paymentStatus: PaymentStatus = PaymentStatus.PAID,
-        paymentMethod: PaymentMethod = PaymentMethod.CASH
+        paymentMethod: PaymentMethod = PaymentMethod.CASH,
+        originalFee: Int = 0,
+        discountAmount: Int = 0,
+        discountReason: String = "",
+        paidAmount: Int = -1
     ): TokenItem
     suspend fun updateTokenPayment(
         tokenId: Long,
         feeAmount: Int,
         paymentStatus: PaymentStatus,
-        paymentMethod: PaymentMethod
+        paymentMethod: PaymentMethod,
+        originalFee: Int = 0,
+        discountAmount: Int = 0,
+        discountReason: String = "",
+        paidAmount: Int = -1,
+        refundAmount: Int = 0,
+        refundReason: String = ""
     )
+    suspend fun addExpense(
+        title: String,
+        category: ExpenseCategory,
+        amount: Int,
+        paymentMethod: PaymentMethod,
+        notes: String = "",
+        spentAtMillis: Long = System.currentTimeMillis()
+    ): ExpenseItem
+    suspend fun deleteExpense(expenseId: Long)
+    suspend fun saveDailyClosing(closing: DailyClosingRecord)
+    suspend fun deleteClosing(closingId: String)
     suspend fun resetDailyCounter(clearExistingTokens: Boolean)
 
     suspend fun setActiveDesk(deskId: Long)
-    suspend fun addDesk(name: String, urduName: String = "", category: ServiceCategory, defaultFee: Int? = null)
+    suspend fun addDesk(
+        name: String,
+        urduName: String = "",
+        category: ServiceCategory,
+        defaultFee: Int? = null,
+        commissionPercent: Int? = null
+    )
     suspend fun updateDesk(desk: DeskRoom)
     suspend fun deleteDesk(deskId: Long)
 

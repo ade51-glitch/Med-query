@@ -276,11 +276,19 @@ service cloud.firestore {
     }
 
     function isValidPaymentStatus(status) {
-      return status in ['PAID', 'PENDING', 'FREE'];
+      return status in ['PAID', 'PARTIAL', 'PENDING', 'FREE', 'REFUNDED'];
     }
 
     function isValidPaymentMethod(method) {
       return method in ['CASH', 'EASYPAISA', 'JAZZCASH', 'CARD', 'NONE'];
+    }
+
+    function isValidExpenseCategory(cat) {
+      return cat in ['RENT', 'UTILITIES', 'STAFF', 'SUPPLIES', 'OTHER'];
+    }
+
+    function isValidDateKey(id) {
+      return id is string && id.size() == 10 && id.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
 
     function isValidVoiceLanguage(lang) {
@@ -318,12 +326,13 @@ service cloud.firestore {
 
     function isValidClinicDesk(data) {
       return data.keys().hasAll(['deskId', 'name', 'urduName', 'category', 'updatedAt'])
-        && data.keys().hasOnly(['deskId', 'name', 'urduName', 'category', 'defaultFee', 'updatedAt'])
+        && data.keys().hasOnly(['deskId', 'name', 'urduName', 'category', 'defaultFee', 'commissionPercent', 'updatedAt'])
         && data.deskId is int && data.deskId >= 1
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
         && data.urduName is string && data.urduName.size() <= 80
         && isValidCategory(data.category)
         && isValidOptionalIntRange(data, 'defaultFee', 0, 1000000)
+        && isValidOptionalIntRange(data, 'commissionPercent', 0, 100)
         && isValidPastOrNow(data.updatedAt);
     }
 
@@ -337,7 +346,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'tokenId', 'tokenNumber', 'patientName', 'category',
           'deskId', 'deskName', 'urduDeskName', 'status',
-          'feeAmount', 'paymentStatus', 'paymentMethod',
+          'feeAmount', 'originalFee', 'discountAmount', 'discountReason',
+          'paidAmount', 'refundAmount', 'refundReason', 'refundedAtMillis',
+          'paymentStatus', 'paymentMethod',
           'issuedAtMillis', 'calledAtMillis', 'completedAtMillis',
           'createdAt', 'updatedAt'
         ])
@@ -350,11 +361,78 @@ service cloud.firestore {
         && data.urduDeskName is string && data.urduDeskName.size() <= 80
         && isValidTokenStatus(data.status)
         && data.feeAmount is int && data.feeAmount >= 0 && data.feeAmount <= 1000000
+        && isValidOptionalIntRange(data, 'originalFee', 0, 1000000)
+        && isValidOptionalIntRange(data, 'discountAmount', 0, 1000000)
+        && isValidOptionalString(data, 'discountReason', 120)
+        && isValidOptionalIntRange(data, 'paidAmount', 0, 1000000)
+        && isValidOptionalIntRange(data, 'refundAmount', 0, 1000000)
+        && isValidOptionalString(data, 'refundReason', 120)
+        && isValidOptionalIntRange(data, 'refundedAtMillis', 0, 9999999999999)
         && isValidPaymentStatus(data.paymentStatus)
         && isValidPaymentMethod(data.paymentMethod)
         && data.issuedAtMillis is int && data.issuedAtMillis >= 0
         && isValidOptionalIntRange(data, 'calledAtMillis', 0, 9999999999999)
         && isValidOptionalIntRange(data, 'completedAtMillis', 0, 9999999999999)
+        && isValidPastOrNow(data.createdAt)
+        && isValidPastOrNow(data.updatedAt);
+    }
+
+    function isValidClinicExpense(data) {
+      return data.keys().hasAll([
+          'expenseId', 'title', 'category', 'amount',
+          'paymentMethod', 'notes', 'spentAtMillis',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'expenseId', 'title', 'category', 'amount',
+          'paymentMethod', 'notes', 'spentAtMillis',
+          'createdAt', 'updatedAt'
+        ])
+        && data.expenseId is int && data.expenseId >= 1
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && isValidExpenseCategory(data.category)
+        && data.amount is int && data.amount >= 1 && data.amount <= 10000000
+        && data.paymentMethod in ['CASH', 'EASYPAISA', 'JAZZCASH', 'CARD']
+        && data.notes is string && data.notes.size() <= 200
+        && data.spentAtMillis is int && data.spentAtMillis >= 0 && data.spentAtMillis <= 9999999999999
+        && isValidPastOrNow(data.createdAt)
+        && isValidPastOrNow(data.updatedAt);
+    }
+
+    function isValidClinicClosing(data) {
+      return data.keys().hasAll([
+          'closingId', 'dateKey', 'openingCash', 'grossCollected',
+          'cashCollected', 'easypaisaCollected', 'jazzcashCollected', 'cardCollected',
+          'totalDiscounts', 'totalRefunds', 'totalExpenses', 'cashExpenses',
+          'pendingDues', 'expectedDrawerCash', 'actualDrawerCash', 'variance',
+          'tokenCount', 'notes', 'closedAtMillis', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'closingId', 'dateKey', 'openingCash', 'grossCollected',
+          'cashCollected', 'easypaisaCollected', 'jazzcashCollected', 'cardCollected',
+          'totalDiscounts', 'totalRefunds', 'totalExpenses', 'cashExpenses',
+          'pendingDues', 'expectedDrawerCash', 'actualDrawerCash', 'variance',
+          'tokenCount', 'notes', 'closedAtMillis', 'createdAt', 'updatedAt'
+        ])
+        && isValidDateKey(data.closingId)
+        && data.dateKey == data.closingId
+        && data.openingCash is int && data.openingCash >= 0 && data.openingCash <= 100000000
+        && data.grossCollected is int && data.grossCollected >= 0 && data.grossCollected <= 100000000
+        && data.cashCollected is int && data.cashCollected >= 0 && data.cashCollected <= 100000000
+        && data.easypaisaCollected is int && data.easypaisaCollected >= 0 && data.easypaisaCollected <= 100000000
+        && data.jazzcashCollected is int && data.jazzcashCollected >= 0 && data.jazzcashCollected <= 100000000
+        && data.cardCollected is int && data.cardCollected >= 0 && data.cardCollected <= 100000000
+        && data.totalDiscounts is int && data.totalDiscounts >= 0 && data.totalDiscounts <= 100000000
+        && data.totalRefunds is int && data.totalRefunds >= 0 && data.totalRefunds <= 100000000
+        && data.totalExpenses is int && data.totalExpenses >= 0 && data.totalExpenses <= 100000000
+        && data.cashExpenses is int && data.cashExpenses >= 0 && data.cashExpenses <= 100000000
+        && data.pendingDues is int && data.pendingDues >= 0 && data.pendingDues <= 100000000
+        && data.expectedDrawerCash is int && data.expectedDrawerCash >= -100000000 && data.expectedDrawerCash <= 100000000
+        && data.actualDrawerCash is int && data.actualDrawerCash >= 0 && data.actualDrawerCash <= 100000000
+        && data.variance is int && data.variance >= -100000000 && data.variance <= 100000000
+        && data.tokenCount is int && data.tokenCount >= 0 && data.tokenCount <= 1000000
+        && data.notes is string && data.notes.size() <= 300
+        && data.closedAtMillis is int && data.closedAtMillis >= 0 && data.closedAtMillis <= 9999999999999
         && isValidPastOrNow(data.createdAt)
         && isValidPastOrNow(data.updatedAt);
     }
@@ -389,6 +467,33 @@ service cloud.firestore {
         && isNumericId(tokenId)
         && isValidClinicToken(request.resource.data)
         && request.resource.data.tokenId == resource.data.tokenId
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isClinicOwner(ownerUid);
+    }
+
+    match /clinics/{ownerUid}/expenses/{expenseId} {
+      allow read: if isClinicOwner(ownerUid);
+      allow create: if isClinicOwner(ownerUid)
+        && isNumericId(expenseId)
+        && isValidClinicExpense(request.resource.data);
+      allow update: if isClinicOwner(ownerUid)
+        && isNumericId(expenseId)
+        && isValidClinicExpense(request.resource.data)
+        && request.resource.data.expenseId == resource.data.expenseId
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isClinicOwner(ownerUid);
+    }
+
+    match /clinics/{ownerUid}/closings/{closingId} {
+      allow read: if isClinicOwner(ownerUid);
+      allow create: if isClinicOwner(ownerUid)
+        && isValidDateKey(closingId)
+        && isValidClinicClosing(request.resource.data)
+        && request.resource.data.closingId == closingId;
+      allow update: if isClinicOwner(ownerUid)
+        && isValidDateKey(closingId)
+        && isValidClinicClosing(request.resource.data)
+        && request.resource.data.closingId == resource.data.closingId
         && request.resource.data.createdAt == resource.data.createdAt;
       allow delete: if isClinicOwner(ownerUid);
     }

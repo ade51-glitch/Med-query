@@ -8,10 +8,14 @@ import com.example.data.local.TokenDao
 import com.example.data.local.TokenEntity
 import com.example.data.model.CallAnnouncementEvent
 import com.example.data.model.ClinicSettings
+import com.example.data.model.DailyClosingRecord
 import com.example.data.model.DeskRoom
+import com.example.data.model.ExpenseCategory
+import com.example.data.model.ExpenseItem
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentStatus
 import com.example.data.model.ServiceCategory
+import com.example.data.model.TokenBillingMath
 import com.example.data.model.TokenItem
 import com.example.data.model.TokenStatus
 import com.example.data.model.VoiceLanguage
@@ -33,13 +37,29 @@ class RoomQueueRepository(
 
     private data class BillingMeta(
         val feeAmount: Int = 0,
+        val originalFee: Int = 0,
+        val discountAmount: Int = 0,
+        val discountReason: String = "",
+        val paidAmount: Int = 0,
+        val refundAmount: Int = 0,
+        val refundReason: String = "",
+        val refundedAtMillis: Long? = null,
         val paymentStatus: PaymentStatus = PaymentStatus.PAID,
         val paymentMethod: PaymentMethod = PaymentMethod.CASH
     )
 
+    private data class DeskMeta(
+        val defaultFee: Int? = null,
+        val commissionPercent: Int? = null
+    )
+
     private val mutex = Mutex()
     private val billingOverlay = MutableStateFlow<Map<Long, BillingMeta>>(emptyMap())
+    private val deskMetaOverlay = MutableStateFlow<Map<Long, DeskMeta>>(emptyMap())
+    private val expensesState = MutableStateFlow<List<ExpenseItem>>(emptyList())
+    private val closingsState = MutableStateFlow<List<DailyClosingRecord>>(emptyList())
     private val defaultFees = MutableStateFlow(Triple(500, 300, 0))
+    private var nextExpenseId = 1L
 
     private val _announcements = MutableSharedFlow<CallAnnouncementEvent>(extraBufferCapacity = 16)
     override val announcements: SharedFlow<CallAnnouncementEvent> = _announcements.asSharedFlow()
@@ -50,6 +70,13 @@ class RoomQueueRepository(
                 val meta = billing[entity.id]
                 entity.toModel().copy(
                     feeAmount = meta?.feeAmount ?: 0,
+                    originalFee = meta?.originalFee ?: 0,
+                    discountAmount = meta?.discountAmount ?: 0,
+                    discountReason = meta?.discountReason ?: "",
+                    paidAmount = meta?.paidAmount ?: 0,
+                    refundAmount = meta?.refundAmount ?: 0,
+                    refundReason = meta?.refundReason ?: "",
+                    refundedAtMillis = meta?.refundedAtMillis,
                     paymentStatus = meta?.paymentStatus ?: PaymentStatus.PAID,
                     paymentMethod = meta?.paymentMethod ?: PaymentMethod.CASH
                 )
@@ -57,7 +84,15 @@ class RoomQueueRepository(
         }
 
     override val desksFlow: Flow<List<DeskRoom>> =
-        combine(deskDao.observeAllDesks(), defaultFees) { list, _ -> list.map { it.toModel() } }
+        combine(deskDao.observeAllDesks(), deskMetaOverlay) { list, metaMap ->
+            list.map { entity ->
+                val meta = metaMap[entity.id]
+                entity.toModel().copy(
+                    defaultFee = meta?.defaultFee,
+                    commissionPercent = meta?.commissionPercent
+                )
+            }
+        }
 
     override val settingsFlow: Flow<ClinicSettings> =
         combine(configDao.observeConfig(), defaultFees) { cfg, fees ->
@@ -67,6 +102,9 @@ class RoomQueueRepository(
                 defaultPharmacyFee = fees.third
             )
         }
+
+    override val expensesFlow: Flow<List<ExpenseItem>> = expensesState
+    override val closingsFlow: Flow<List<DailyClosingRecord>> = closingsState
 
     override suspend fun ensureSeeded(initialClinicName: String) {
         mutex.withLock {
@@ -324,16 +362,25 @@ class RoomQueueRepository(
         patientName: String,
         feeAmount: Int,
         paymentStatus: PaymentStatus,
-        paymentMethod: PaymentMethod
+        paymentMethod: PaymentMethod,
+        originalFee: Int,
+        discountAmount: Int,
+        discountReason: String,
+        paidAmount: Int
     ): TokenItem = mutex.withLock {
         val now = System.currentTimeMillis()
         val config = currentConfig()
         val number = config.nextTokenNumber
-        val safeFee = if (paymentStatus == PaymentStatus.FREE) 0 else feeAmount.coerceIn(0, 1_000_000)
-        val safeMethod = when (paymentStatus) {
-            PaymentStatus.FREE, PaymentStatus.PENDING -> PaymentMethod.NONE
-            PaymentStatus.PAID -> if (paymentMethod == PaymentMethod.NONE) PaymentMethod.CASH else paymentMethod
-        }
+        val bill = TokenBillingMath.normalize(
+            feeAmount = feeAmount,
+            paymentStatus = paymentStatus,
+            paymentMethod = paymentMethod,
+            originalFee = originalFee,
+            discountAmount = discountAmount,
+            discountReason = discountReason,
+            paidAmount = paidAmount,
+            nowMillis = now
+        )
 
         val entity = TokenEntity(
             tokenNumber = number,
@@ -346,12 +393,32 @@ class RoomQueueRepository(
             issuedAtMillis = now
         )
         val id = tokenDao.insertToken(entity)
-        billingOverlay.value = billingOverlay.value + (id to BillingMeta(safeFee, paymentStatus, safeMethod))
+        billingOverlay.value = billingOverlay.value + (
+            id to BillingMeta(
+                feeAmount = bill.feeAmount,
+                originalFee = bill.originalFee,
+                discountAmount = bill.discountAmount,
+                discountReason = bill.discountReason,
+                paidAmount = bill.paidAmount,
+                refundAmount = bill.refundAmount,
+                refundReason = bill.refundReason,
+                refundedAtMillis = bill.refundedAtMillis,
+                paymentStatus = bill.paymentStatus,
+                paymentMethod = bill.paymentMethod
+            )
+        )
         configDao.saveConfig(config.copy(nextTokenNumber = number + 1))
         entity.copy(id = id).toModel().copy(
-            feeAmount = safeFee,
-            paymentStatus = paymentStatus,
-            paymentMethod = safeMethod
+            feeAmount = bill.feeAmount,
+            originalFee = bill.originalFee,
+            discountAmount = bill.discountAmount,
+            discountReason = bill.discountReason,
+            paidAmount = bill.paidAmount,
+            refundAmount = bill.refundAmount,
+            refundReason = bill.refundReason,
+            refundedAtMillis = bill.refundedAtMillis,
+            paymentStatus = bill.paymentStatus,
+            paymentMethod = bill.paymentMethod
         )
     }
 
@@ -359,15 +426,83 @@ class RoomQueueRepository(
         tokenId: Long,
         feeAmount: Int,
         paymentStatus: PaymentStatus,
-        paymentMethod: PaymentMethod
+        paymentMethod: PaymentMethod,
+        originalFee: Int,
+        discountAmount: Int,
+        discountReason: String,
+        paidAmount: Int,
+        refundAmount: Int,
+        refundReason: String
     ) {
         mutex.withLock {
-            val safeFee = if (paymentStatus == PaymentStatus.FREE) 0 else feeAmount.coerceIn(0, 1_000_000)
-            val safeMethod = when (paymentStatus) {
-                PaymentStatus.FREE, PaymentStatus.PENDING -> PaymentMethod.NONE
-                PaymentStatus.PAID -> if (paymentMethod == PaymentMethod.NONE) PaymentMethod.CASH else paymentMethod
-            }
-            billingOverlay.value = billingOverlay.value + (tokenId to BillingMeta(safeFee, paymentStatus, safeMethod))
+            val prev = billingOverlay.value[tokenId]
+            val bill = TokenBillingMath.normalize(
+                feeAmount = feeAmount,
+                paymentStatus = paymentStatus,
+                paymentMethod = paymentMethod,
+                originalFee = originalFee,
+                discountAmount = discountAmount,
+                discountReason = discountReason,
+                paidAmount = paidAmount,
+                refundAmount = refundAmount,
+                refundReason = refundReason,
+                existingRefundedAtMillis = prev?.refundedAtMillis
+            )
+            billingOverlay.value = billingOverlay.value + (
+                tokenId to BillingMeta(
+                    feeAmount = bill.feeAmount,
+                    originalFee = bill.originalFee,
+                    discountAmount = bill.discountAmount,
+                    discountReason = bill.discountReason,
+                    paidAmount = bill.paidAmount,
+                    refundAmount = bill.refundAmount,
+                    refundReason = bill.refundReason,
+                    refundedAtMillis = bill.refundedAtMillis,
+                    paymentStatus = bill.paymentStatus,
+                    paymentMethod = bill.paymentMethod
+                )
+            )
+        }
+    }
+
+    override suspend fun addExpense(
+        title: String,
+        category: ExpenseCategory,
+        amount: Int,
+        paymentMethod: PaymentMethod,
+        notes: String,
+        spentAtMillis: Long
+    ): ExpenseItem = mutex.withLock {
+        val safeMethod = if (paymentMethod == PaymentMethod.NONE) PaymentMethod.CASH else paymentMethod
+        val item = ExpenseItem(
+            id = nextExpenseId++,
+            title = title.trim().take(100),
+            category = category,
+            amount = amount.coerceIn(1, 10_000_000),
+            paymentMethod = safeMethod,
+            notes = notes.trim().take(200),
+            spentAtMillis = spentAtMillis
+        )
+        expensesState.value = (expensesState.value + item).sortedByDescending { it.spentAtMillis }
+        item
+    }
+
+    override suspend fun deleteExpense(expenseId: Long) {
+        mutex.withLock {
+            expensesState.value = expensesState.value.filterNot { it.id == expenseId }
+        }
+    }
+
+    override suspend fun saveDailyClosing(closing: DailyClosingRecord) {
+        mutex.withLock {
+            val rest = closingsState.value.filterNot { it.dateKey == closing.dateKey }
+            closingsState.value = (rest + closing).sortedByDescending { it.dateKey }
+        }
+    }
+
+    override suspend fun deleteClosing(closingId: String) {
+        mutex.withLock {
+            closingsState.value = closingsState.value.filterNot { it.dateKey == closingId }
         }
     }
 
@@ -393,16 +528,23 @@ class RoomQueueRepository(
         name: String,
         urduName: String,
         category: ServiceCategory,
-        defaultFee: Int?
+        defaultFee: Int?,
+        commissionPercent: Int?
     ) {
         mutex.withLock {
             val trimmed = name.trim()
             if (trimmed.isNotEmpty()) {
-                deskDao.insertDesk(
+                val id = deskDao.insertDesk(
                     DeskEntity(
                         name = trimmed,
                         urduName = urduName.trim(),
                         category = category.displayName
+                    )
+                )
+                deskMetaOverlay.value = deskMetaOverlay.value + (
+                    id to DeskMeta(
+                        defaultFee = defaultFee?.coerceIn(0, 1_000_000),
+                        commissionPercent = commissionPercent?.coerceIn(0, 100)
                     )
                 )
             }
@@ -421,6 +563,12 @@ class RoomQueueRepository(
                         category = desk.category.displayName
                     )
                 )
+                deskMetaOverlay.value = deskMetaOverlay.value + (
+                    desk.id to DeskMeta(
+                        defaultFee = desk.defaultFee?.coerceIn(0, 1_000_000),
+                        commissionPercent = desk.commissionPercent?.coerceIn(0, 100)
+                    )
+                )
             }
         }
     }
@@ -429,6 +577,7 @@ class RoomQueueRepository(
         mutex.withLock {
             if (deskDao.getDeskCount() <= 1) return@withLock
             deskDao.deleteDeskById(deskId)
+            deskMetaOverlay.value = deskMetaOverlay.value - deskId
             val config = currentConfig()
             if (config.activeDeskId == deskId) {
                 val fallback = deskDao.getFirstDesk()

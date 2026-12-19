@@ -35,6 +35,22 @@ const BASE_FIREBASE_CONFIG = {
 const DB_ID = 'ai-studio-android-clinicqu-4e7953b6-7d35-4761-8599-69551f07b8ab';
 const STORAGE_APP_ID_KEY = 'clinic_queue_web_app_id';
 
+const EXPENSE_LABELS = {
+  RENT: 'Rent',
+  UTILITIES: 'Utilities / Bills',
+  STAFF: 'Staff Advance',
+  SUPPLIES: 'Supplies',
+  OTHER: 'Other',
+};
+
+function todayDateKey(nowMillis = Date.now()) {
+  const d = new Date(nowMillis);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 const state = {
   user: null,
   db: null,
@@ -54,15 +70,22 @@ const state = {
   },
   desks: [],
   tokens: [],
+  expenses: [],
+  closings: [],
   queueFilter: 'WAITING',
   issueCategory: 'Doctor',
   issuePayStatus: 'PAID',
   issuePayMethod: 'CASH',
+  reportRange: 'TODAY',
+  customFrom: todayDateKey(),
+  customTo: todayDateKey(),
+  paySubTab: 'ledger',
   latestSlipTokenId: null,
   lastServedKey: null,
   initialTokensLoaded: false,
   audioEnabled: false,
   editingPaymentTokenId: null,
+  editingDeskId: null,
   syncHealthy: false,
   syncError: null,
   lastSyncedAt: null,
@@ -79,12 +102,17 @@ function escapeHtml(text) {
     .replaceAll("'", '&#39;');
 }
 
+function clampInt(value, min, max) {
+  const n = Math.round(Number(value) || 0);
+  return Math.max(min, Math.min(max, n));
+}
+
 function showToast(msg) {
   const el = $('toast');
   el.textContent = msg;
   el.classList.remove('hidden');
   clearTimeout(showToast._timer);
-  showToast._timer = setTimeout(() => el.classList.add('hidden'), 3000);
+  showToast._timer = setTimeout(() => el.classList.add('hidden'), 3200);
 }
 
 function showAuthError(msg) {
@@ -129,7 +157,7 @@ function updateSyncMeta() {
   const el = $('sync-meta');
   if (!el) return;
   const timeStr = state.lastSyncedAt ? formatTime(state.lastSyncedAt) : 'waiting...';
-  el.textContent = `${state.tokens.length} tokens · ${timeStr}`;
+  el.textContent = `${state.tokens.length} tokens · ${state.expenses.length} exp · ${timeStr}`;
 }
 
 function reportError(prefix, err) {
@@ -139,6 +167,325 @@ function reportError(prefix, err) {
   showToast(msg);
 }
 
+/* ─── Canonical Accounting Math (matches Kotlin TokenBillingMath & AccountingCalculator) ─── */
+function normalizeBilling({
+  feeAmount = 0,
+  paymentStatus = 'PAID',
+  paymentMethod = 'CASH',
+  originalFee = 0,
+  discountAmount = 0,
+  discountReason = '',
+  paidAmount = -1,
+  refundAmount = 0,
+  refundReason = '',
+  existingRefundedAtMillis = null,
+  nowMillis = Date.now(),
+}) {
+  const MAX_FEE = 1_000_000;
+  const safeReason = String(discountReason || '').trim().slice(0, 120);
+  const safeRefundReason = String(refundReason || '').trim().slice(0, 120);
+
+  if (paymentStatus === 'FREE') {
+    return {
+      feeAmount: 0,
+      originalFee: clampInt(originalFee, 0, MAX_FEE),
+      discountAmount: 0,
+      discountReason: safeReason,
+      paidAmount: 0,
+      refundAmount: 0,
+      refundReason: '',
+      refundedAtMillis: null,
+      paymentStatus: 'FREE',
+      paymentMethod: 'NONE',
+    };
+  }
+
+  const safeDiscount = clampInt(discountAmount, 0, MAX_FEE);
+  let baseOriginal;
+  if (originalFee > 0) baseOriginal = clampInt(originalFee, 0, MAX_FEE);
+  else if (safeDiscount > 0) baseOriginal = clampInt(Math.max(0, feeAmount) + safeDiscount, 0, MAX_FEE);
+  else baseOriginal = clampInt(feeAmount, 0, MAX_FEE);
+
+  const effectiveDiscount = Math.min(safeDiscount, baseOriginal);
+  const netFee = (originalFee > 0 || safeDiscount > 0)
+    ? clampInt(baseOriginal - effectiveDiscount, 0, MAX_FEE)
+    : clampInt(feeAmount, 0, MAX_FEE);
+
+  let safeMethod = paymentStatus === 'PENDING' ? 'NONE' : (paymentMethod === 'NONE' ? 'CASH' : paymentMethod);
+
+  let resolvedPaid = 0;
+  if (paymentStatus === 'PAID') {
+    resolvedPaid = paidAmount > 0 ? clampInt(paidAmount, 0, netFee) : netFee;
+  } else if (paymentStatus === 'PARTIAL') {
+    resolvedPaid = paidAmount >= 0 ? clampInt(paidAmount, 0, netFee) : 0;
+  } else if (paymentStatus === 'REFUNDED') {
+    if (paidAmount > 0) resolvedPaid = clampInt(paidAmount, 0, netFee);
+    else if (refundAmount > 0) resolvedPaid = clampInt(refundAmount, 0, netFee);
+    else resolvedPaid = netFee;
+  }
+
+  let finalStatus = paymentStatus;
+  if (paymentStatus === 'PARTIAL' && resolvedPaid >= netFee && netFee > 0) finalStatus = 'PAID';
+  else if (paymentStatus === 'PARTIAL' && resolvedPaid === 0) finalStatus = 'PENDING';
+
+  const finalMethod = (finalStatus === 'PENDING' || finalStatus === 'FREE')
+    ? 'NONE'
+    : (safeMethod === 'NONE' ? 'CASH' : safeMethod);
+
+  let resolvedRefund = 0;
+  if (finalStatus === 'REFUNDED') {
+    resolvedRefund = refundAmount > 0 ? clampInt(refundAmount, 0, resolvedPaid) : resolvedPaid;
+  } else if (finalStatus === 'PAID' || finalStatus === 'PARTIAL') {
+    resolvedRefund = clampInt(refundAmount, 0, resolvedPaid);
+  }
+
+  return {
+    feeAmount: netFee,
+    originalFee: baseOriginal,
+    discountAmount: effectiveDiscount,
+    discountReason: effectiveDiscount > 0 ? safeReason : '',
+    paidAmount: finalStatus === 'PENDING' ? 0 : resolvedPaid,
+    refundAmount: resolvedRefund,
+    refundReason: resolvedRefund > 0 ? safeRefundReason : '',
+    refundedAtMillis: resolvedRefund > 0 ? (existingRefundedAtMillis || nowMillis) : null,
+    paymentStatus: finalStatus,
+    paymentMethod: finalMethod,
+  };
+}
+
+function getEffectiveOriginalFee(t) {
+  return (t.originalFee > 0 || t.discountAmount > 0) ? t.originalFee : t.feeAmount;
+}
+
+function getEffectivePaid(t) {
+  const fee = Math.max(0, t.feeAmount || 0);
+  if (t.paymentStatus === 'PAID') return t.paidAmount > 0 ? Math.min(t.paidAmount, fee) : fee;
+  if (t.paymentStatus === 'PARTIAL') return clampInt(t.paidAmount, 0, fee);
+  if (t.paymentStatus === 'REFUNDED') {
+    if (t.paidAmount > 0) return Math.min(t.paidAmount, fee);
+    if (t.refundAmount > 0) return Math.min(t.refundAmount, fee);
+    return fee;
+  }
+  return 0;
+}
+
+function getEffectiveRefund(t) {
+  const paid = getEffectivePaid(t);
+  if (t.paymentStatus === 'REFUNDED') return t.refundAmount > 0 ? Math.min(t.refundAmount, paid) : paid;
+  if (t.paymentStatus === 'PAID' || t.paymentStatus === 'PARTIAL') return clampInt(t.refundAmount, 0, paid);
+  return 0;
+}
+
+function getDueAmount(t) {
+  if (t.paymentStatus === 'PENDING') return Math.max(0, t.feeAmount || 0);
+  if (t.paymentStatus === 'PARTIAL') return Math.max(0, (t.feeAmount || 0) - getEffectivePaid(t));
+  return 0;
+}
+
+function dateKeyToStartMillis(dateKey) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateKey || '').trim())) return null;
+  const [y, m, d] = dateKey.trim().split('-').map(Number);
+  const dt = new Date(y, m - 1, d, 0, 0, 0, 0);
+  if (Number.isNaN(dt.getTime())) return null;
+  return dt.getTime();
+}
+
+function dateKeyToEndMillis(dateKey) {
+  const start = dateKeyToStartMillis(dateKey);
+  if (start == null) return null;
+  const dt = new Date(start);
+  dt.setHours(23, 59, 59, 999);
+  return dt.getTime();
+}
+
+function getRangeBounds() {
+  const now = new Date();
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
+  const endToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).getTime();
+  if (state.reportRange === 'TODAY') return [startToday, endToday];
+  if (state.reportRange === 'WEEK') {
+    const dt = new Date(startToday);
+    dt.setDate(dt.getDate() - 6);
+    return [dt.getTime(), endToday];
+  }
+  if (state.reportRange === 'MONTH') {
+    const dt = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    return [dt.getTime(), endToday];
+  }
+  if (state.reportRange === 'ALL') return [0, Number.MAX_SAFE_INTEGER];
+  const from = dateKeyToStartMillis(state.customFrom) ?? startToday;
+  const to = dateKeyToEndMillis(state.customTo) ?? endToday;
+  return from <= to ? [from, to] : [to, from];
+}
+
+function getRangeLabel() {
+  if (state.reportRange === 'TODAY') return `Today (${todayDateKey()})`;
+  if (state.reportRange === 'WEEK') return 'Last 7 Days';
+  if (state.reportRange === 'MONTH') {
+    return new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  }
+  if (state.reportRange === 'ALL') return 'All Records';
+  return `${state.customFrom || 'Start'} to ${state.customTo || 'End'}`;
+}
+
+function summarizeAccounting(rangeLabel, tokens, expenses) {
+  let grossCollected = 0;
+  let cashCollected = 0;
+  let easypaisaCollected = 0;
+  let jazzcashCollected = 0;
+  let cardCollected = 0;
+  let cashRefunds = 0;
+  let totalDiscounts = 0;
+  let totalRefunds = 0;
+  let pendingDues = 0;
+  let paidCount = 0;
+  let partialCount = 0;
+  let pendingCount = 0;
+  let freeCount = 0;
+  let refundedCount = 0;
+
+  for (const t of tokens) {
+    const paid = getEffectivePaid(t);
+    const refund = getEffectiveRefund(t);
+    const due = getDueAmount(t);
+    const method = t.paymentMethod === 'NONE' ? 'CASH' : (t.paymentMethod || 'CASH');
+
+    if (t.paymentStatus === 'PAID') paidCount++;
+    else if (t.paymentStatus === 'PARTIAL') partialCount++;
+    else if (t.paymentStatus === 'PENDING') pendingCount++;
+    else if (t.paymentStatus === 'FREE') freeCount++;
+    else if (t.paymentStatus === 'REFUNDED') refundedCount++;
+
+    if (paid > 0) {
+      grossCollected += paid;
+      if (method === 'EASYPAISA') easypaisaCollected += paid;
+      else if (method === 'JAZZCASH') jazzcashCollected += paid;
+      else if (method === 'CARD') cardCollected += paid;
+      else cashCollected += paid;
+    }
+    if (refund > 0) {
+      totalRefunds += refund;
+      if (method === 'CASH') cashRefunds += refund;
+    }
+    totalDiscounts += Math.max(0, t.discountAmount || 0);
+    pendingDues += due;
+  }
+
+  const totalExpenses = expenses.reduce((s, e) => s + Math.max(0, e.amount || 0), 0);
+  const cashExpenses = expenses
+    .filter((e) => (e.paymentMethod || 'CASH') === 'CASH')
+    .reduce((s, e) => s + Math.max(0, e.amount || 0), 0);
+  const netCollected = Math.max(0, grossCollected - totalRefunds);
+  const netProfit = netCollected - totalExpenses;
+
+  return {
+    rangeLabel,
+    tokenCount: tokens.length,
+    paidCount,
+    partialCount,
+    pendingCount,
+    freeCount,
+    refundedCount,
+    grossCollected,
+    cashCollected,
+    easypaisaCollected,
+    jazzcashCollected,
+    cardCollected,
+    digitalCollected: easypaisaCollected + jazzcashCollected + cardCollected,
+    cashRefunds,
+    totalDiscounts,
+    totalRefunds,
+    pendingDues,
+    totalExpenses,
+    cashExpenses,
+    netCollected,
+    netProfit,
+  };
+}
+
+function calculateDoctorShares(tokens, desks) {
+  const deskMap = new Map(desks.map((d) => [d.id, d]));
+  const grouped = new Map();
+  for (const t of tokens) {
+    if (!grouped.has(t.deskId)) grouped.set(t.deskId, []);
+    grouped.get(t.deskId).push(t);
+  }
+  const allIds = Array.from(new Set([...desks.map((d) => d.id), ...grouped.keys()]));
+  return allIds
+    .map((id) => {
+      const desk = deskMap.get(id);
+      const list = grouped.get(id) || [];
+      if (!desk && !list.length) return null;
+      const gross = list.reduce((s, t) => s + getEffectivePaid(t), 0);
+      const refunds = list.reduce((s, t) => s + getEffectiveRefund(t), 0);
+      const net = Math.max(0, gross - refunds);
+      const pct = clampInt(desk?.commissionPercent ?? 0, 0, 100);
+      const doctorShare = Math.round((net * pct) / 100);
+      const clinicShare = Math.max(0, net - doctorShare);
+      return {
+        deskId: id,
+        deskName: desk?.name || list[0].deskName,
+        category: desk?.category || list[0].category,
+        totalPatients: list.length,
+        completedCount: list.filter((t) => t.status === 'DONE').length,
+        grossCollected: gross,
+        refunds,
+        netCollected: net,
+        commissionPercent: pct,
+        doctorShare,
+        clinicShare,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.netCollected - a.netCollected || a.deskName.localeCompare(b.deskName));
+}
+
+function buildDailyClosing(dateKey, openingCash, actualDrawerCash, notes = '') {
+  const start = dateKeyToStartMillis(dateKey) ?? 0;
+  const end = dateKeyToEndMillis(dateKey) ?? Number.MAX_SAFE_INTEGER;
+  const dayTokens = state.tokens.filter((t) => t.issuedAtMillis >= start && t.issuedAtMillis <= end);
+  const dayExpenses = state.expenses.filter((e) => e.spentAtMillis >= start && e.spentAtMillis <= end);
+  const sum = summarizeAccounting(dateKey, dayTokens, dayExpenses);
+  const safeOpening = clampInt(openingCash, 0, 100_000_000);
+  const safeActual = clampInt(actualDrawerCash, 0, 100_000_000);
+  const expectedDrawerCash = safeOpening + sum.cashCollected - sum.cashRefunds - sum.cashExpenses;
+  const variance = safeActual - expectedDrawerCash;
+  return {
+    dateKey,
+    openingCash: safeOpening,
+    grossCollected: sum.grossCollected,
+    cashCollected: sum.cashCollected,
+    easypaisaCollected: sum.easypaisaCollected,
+    jazzcashCollected: sum.jazzcashCollected,
+    cardCollected: sum.cardCollected,
+    cashRefunds: sum.cashRefunds,
+    totalDiscounts: sum.totalDiscounts,
+    totalRefunds: sum.totalRefunds,
+    totalExpenses: sum.totalExpenses,
+    cashExpenses: sum.cashExpenses,
+    pendingDues: sum.pendingDues,
+    expectedDrawerCash,
+    actualDrawerCash: safeActual,
+    variance,
+    tokenCount: sum.tokenCount,
+    notes: String(notes || '').trim().slice(0, 300),
+    closedAtMillis: Date.now(),
+  };
+}
+
+function getFilteredPeriodData() {
+  const [from, to] = getRangeBounds();
+  const label = getRangeLabel();
+  const tokens = state.tokens.filter((t) => t.issuedAtMillis >= from && t.issuedAtMillis <= to);
+  const expenses = state.expenses
+    .filter((e) => e.spentAtMillis >= from && e.spentAtMillis <= to)
+    .sort((a, b) => b.spentAtMillis - a.spentAtMillis);
+  const summary = summarizeAccounting(label, tokens, expenses);
+  const doctorShares = calculateDoctorShares(tokens, state.desks);
+  return { label, tokens, expenses, summary, doctorShares };
+}
+
+/* ─── Firebase Initialization & Sync ─── */
 function getSavedWebAppId() {
   return (localStorage.getItem(STORAGE_APP_ID_KEY) || '').trim();
 }
@@ -167,6 +514,9 @@ function initFirebase() {
     $('user-email').textContent = user.email || user.uid;
     $('user-uid').textContent = `ID: ${user.uid.slice(0, 8)}`;
     $('user-uid').title = `Full Sync Account ID: ${user.uid} (click to copy)`;
+    $('cls-date').value = todayDateKey();
+    $('report-from-date').value = state.customFrom;
+    $('report-to-date').value = state.customTo;
     setSyncStatus('connecting');
     await ensureSeeded();
     startListeners();
@@ -188,8 +538,12 @@ function clinicRefs() {
     settingsDoc: doc(state.db, 'clinics', uid, 'meta', 'settings'),
     desksCol: collection(state.db, 'clinics', uid, 'desks'),
     tokensCol: collection(state.db, 'clinics', uid, 'tokens'),
+    expensesCol: collection(state.db, 'clinics', uid, 'expenses'),
+    closingsCol: collection(state.db, 'clinics', uid, 'closings'),
     deskDoc: (id) => doc(state.db, 'clinics', uid, 'desks', String(id)),
     tokenDoc: (id) => doc(state.db, 'clinics', uid, 'tokens', String(id)),
+    expenseDoc: (id) => doc(state.db, 'clinics', uid, 'expenses', String(id)),
+    closingDoc: (dateKey) => doc(state.db, 'clinics', uid, 'closings', String(dateKey)),
   };
 }
 
@@ -210,10 +564,7 @@ async function ensureSeeded() {
     }
     const settingsSnap = await getDoc(refs.settingsDoc);
     if (!settingsSnap.exists()) {
-      await setDoc(refs.settingsDoc, {
-        ...state.settings,
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(refs.settingsDoc, { ...state.settings, updatedAt: serverTimestamp() });
     }
     setSyncStatus('live');
   } catch (err) {
@@ -227,12 +578,90 @@ async function upsertSettings(patch) {
   if (snap.exists()) {
     await updateDoc(refs.settingsDoc, { ...patch, updatedAt: serverTimestamp() });
   } else {
-    await setDoc(refs.settingsDoc, {
-      ...state.settings,
-      ...patch,
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(refs.settingsDoc, { ...state.settings, ...patch, updatedAt: serverTimestamp() });
   }
+}
+
+function parseDeskDoc(docSnap) {
+  const d = docSnap.data();
+  return {
+    id: Number(d.deskId || docSnap.id),
+    name: d.name || `Room ${docSnap.id}`,
+    urduName: d.urduName || '',
+    category: d.category || 'Doctor',
+    defaultFee: d.defaultFee != null ? Number(d.defaultFee) : null,
+    commissionPercent: d.commissionPercent != null ? clampInt(d.commissionPercent, 0, 100) : null,
+  };
+}
+
+function parseTokenDoc(docSnap) {
+  const d = docSnap.data();
+  const feeAmount = Number(d.feeAmount || 0);
+  const originalFee = d.originalFee != null ? Number(d.originalFee) : feeAmount;
+  const discountAmount = d.discountAmount != null ? Number(d.discountAmount) : 0;
+  const paymentStatus = d.paymentStatus || 'PAID';
+  const paidAmount = d.paidAmount != null ? Number(d.paidAmount) : (paymentStatus === 'PAID' ? feeAmount : 0);
+  const refundAmount = d.refundAmount != null ? Number(d.refundAmount) : 0;
+  return {
+    id: Number(d.tokenId || docSnap.id),
+    tokenNumber: Number(d.tokenNumber || 0),
+    patientName: d.patientName || '',
+    category: d.category || 'Doctor',
+    deskId: Number(d.deskId || 1),
+    deskName: d.deskName || 'Room',
+    urduDeskName: d.urduDeskName || '',
+    status: d.status || 'WAITING',
+    feeAmount,
+    originalFee,
+    discountAmount,
+    discountReason: d.discountReason || '',
+    paidAmount,
+    refundAmount,
+    refundReason: d.refundReason || '',
+    refundedAtMillis: d.refundedAtMillis != null ? Number(d.refundedAtMillis) : null,
+    paymentStatus,
+    paymentMethod: d.paymentMethod || 'NONE',
+    issuedAtMillis: Number(d.issuedAtMillis || Date.now()),
+    calledAtMillis: d.calledAtMillis != null ? Number(d.calledAtMillis) : null,
+    completedAtMillis: d.completedAtMillis != null ? Number(d.completedAtMillis) : null,
+  };
+}
+
+function parseExpenseDoc(docSnap) {
+  const d = docSnap.data();
+  return {
+    id: Number(d.expenseId || docSnap.id),
+    title: d.title || 'Expense',
+    category: EXPENSE_LABELS[d.category] ? d.category : 'OTHER',
+    amount: Math.max(0, Number(d.amount || 0)),
+    paymentMethod: d.paymentMethod || 'CASH',
+    notes: d.notes || '',
+    spentAtMillis: Number(d.spentAtMillis || Date.now()),
+  };
+}
+
+function parseClosingDoc(docSnap) {
+  const d = docSnap.data();
+  return {
+    dateKey: d.dateKey || docSnap.id,
+    openingCash: Number(d.openingCash || 0),
+    grossCollected: Number(d.grossCollected || 0),
+    cashCollected: Number(d.cashCollected || 0),
+    easypaisaCollected: Number(d.easypaisaCollected || 0),
+    jazzcashCollected: Number(d.jazzcashCollected || 0),
+    cardCollected: Number(d.cardCollected || 0),
+    totalDiscounts: Number(d.totalDiscounts || 0),
+    totalRefunds: Number(d.totalRefunds || 0),
+    totalExpenses: Number(d.totalExpenses || 0),
+    cashExpenses: Number(d.cashExpenses || 0),
+    pendingDues: Number(d.pendingDues || 0),
+    expectedDrawerCash: Number(d.expectedDrawerCash || 0),
+    actualDrawerCash: Number(d.actualDrawerCash || 0),
+    variance: Number(d.variance || 0),
+    tokenCount: Number(d.tokenCount || 0),
+    notes: d.notes || '',
+    closedAtMillis: Number(d.closedAtMillis || Date.now()),
+  };
 }
 
 async function forceRefreshFromServer() {
@@ -246,10 +675,12 @@ async function forceRefreshFromServer() {
   try {
     await ensureSeeded();
     const refs = clinicRefs();
-    const [sSnap, dSnap, tSnap] = await Promise.all([
+    const [sSnap, dSnap, tSnap, eSnap, cSnap] = await Promise.all([
       getDoc(refs.settingsDoc),
       getDocsFromServer(refs.desksCol),
       getDocsFromServer(refs.tokensCol),
+      getDocsFromServer(refs.expensesCol),
+      getDocsFromServer(refs.closingsCol),
     ]);
     if (sSnap.exists()) {
       const d = sSnap.data();
@@ -268,13 +699,15 @@ async function forceRefreshFromServer() {
     }
     state.desks = dSnap.docs.map(parseDeskDoc).sort((a, b) => a.id - b.id);
     state.tokens = tSnap.docs.map(parseTokenDoc).sort((a, b) => a.tokenNumber - b.tokenNumber || a.id - b.id);
+    state.expenses = eSnap.docs.map(parseExpenseDoc).sort((a, b) => b.spentAtMillis - a.spentAtMillis);
+    state.closings = cSnap.docs.map(parseClosingDoc).sort((a, b) => b.dateKey.localeCompare(a.dateKey));
     cleanupListeners();
     startListeners();
     renderDesks();
     renderAll();
     syncSettingsForm();
     setSyncStatus('live');
-    showToast(`Cloud synced · ${state.tokens.length} tokens loaded`);
+    showToast(`Cloud synced · ${state.tokens.length} tokens, ${state.expenses.length} expenses`);
   } catch (err) {
     reportError('Cloud refresh failed', err);
   } finally {
@@ -282,37 +715,6 @@ async function forceRefreshFromServer() {
     retryBtn.disabled = false;
     btn.textContent = 'Refresh Sync';
   }
-}
-
-function parseDeskDoc(docSnap) {
-  const d = docSnap.data();
-  return {
-    id: Number(d.deskId || docSnap.id),
-    name: d.name || `Room ${docSnap.id}`,
-    urduName: d.urduName || '',
-    category: d.category || 'Doctor',
-    defaultFee: d.defaultFee != null ? Number(d.defaultFee) : null,
-  };
-}
-
-function parseTokenDoc(docSnap) {
-  const d = docSnap.data();
-  return {
-    id: Number(d.tokenId || docSnap.id),
-    tokenNumber: Number(d.tokenNumber || 0),
-    patientName: d.patientName || '',
-    category: d.category || 'Doctor',
-    deskId: Number(d.deskId || 1),
-    deskName: d.deskName || 'Room',
-    urduDeskName: d.urduDeskName || '',
-    status: d.status || 'WAITING',
-    feeAmount: Number(d.feeAmount || 0),
-    paymentStatus: d.paymentStatus || 'PAID',
-    paymentMethod: d.paymentMethod || 'NONE',
-    issuedAtMillis: Number(d.issuedAtMillis || Date.now()),
-    calledAtMillis: d.calledAtMillis != null ? Number(d.calledAtMillis) : null,
-    completedAtMillis: d.completedAtMillis != null ? Number(d.completedAtMillis) : null,
-  };
 }
 
 function startListeners() {
@@ -369,11 +771,27 @@ function startListeners() {
       renderAll();
     }, (err) => reportError('Tokens sync error', err))
   );
+
+  state.unsubs.push(
+    onSnapshot(refs.expensesCol, (snap) => {
+      state.expenses = snap.docs.map(parseExpenseDoc).sort((a, b) => b.spentAtMillis - a.spentAtMillis);
+      setSyncStatus('live');
+      renderAll();
+    }, (err) => reportError('Expenses sync error', err))
+  );
+
+  state.unsubs.push(
+    onSnapshot(refs.closingsCol, (snap) => {
+      state.closings = snap.docs.map(parseClosingDoc).sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+      setSyncStatus('live');
+      renderAll();
+    }, (err) => reportError('Closings sync error', err))
+  );
 }
 
 function getActiveDesk() {
   return state.desks.find((d) => d.id === state.settings.activeDeskId) || state.desks[0] || {
-    id: 1, name: 'Doctor Room 1', urduName: 'ڈاکٹر روم 1', category: 'Doctor', defaultFee: null,
+    id: 1, name: 'Doctor Room 1', urduName: 'ڈاکٹر روم 1', category: 'Doctor', defaultFee: null, commissionPercent: null,
   };
 }
 
@@ -385,14 +803,28 @@ function defaultFeeFor(category, desk) {
 }
 
 function formatPaymentLabel(t) {
+  const disc = t.discountAmount > 0 ? ` · -Rs ${t.discountAmount} disc` : '';
   if (t.paymentStatus === 'FREE') return 'FREE';
-  if (t.paymentStatus === 'PENDING') return `Pending · Rs ${t.feeAmount}`;
-  return `Paid · Rs ${t.feeAmount} (${t.paymentMethod})`;
+  if (t.paymentStatus === 'PENDING') return `Due · Rs ${t.feeAmount}${disc}`;
+  if (t.paymentStatus === 'PARTIAL') {
+    const paid = getEffectivePaid(t);
+    const due = getDueAmount(t);
+    return `Partial ${paid}/${t.feeAmount} · Due Rs ${due}`;
+  }
+  if (t.paymentStatus === 'REFUNDED') {
+    return `Refunded Rs ${getEffectiveRefund(t)}`;
+  }
+  return `Paid Rs ${getEffectivePaid(t)} (${t.paymentMethod})${disc}`;
 }
 
 function formatTime(ms) {
   if (!ms) return '—';
   return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatDateTime(ms) {
+  if (!ms) return '—';
+  return new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 function genId() {
@@ -456,16 +888,48 @@ function flashTvCard() {
   setTimeout(() => el.classList.remove('flash'), 1200);
 }
 
+/* ─── Issue Form Live Billing Preview ─── */
+function updateIssueBillingPreview() {
+  const isFree = state.issuePayStatus === 'FREE';
+  const orig = isFree ? 0 : Math.max(0, Math.round(Number($('issue-fee-input').value || 0)));
+  const disc = isFree ? 0 : clampInt($('issue-discount-input').value || 0, 0, orig);
+  const net = Math.max(0, orig - disc);
+
+  $('issue-fee-input').disabled = isFree;
+  $('issue-discount-input').disabled = isFree;
+  $('issue-discount-reason-group').classList.toggle('hidden', isFree || disc <= 0);
+  $('issue-net-payable').textContent = `Rs ${net}`;
+
+  const isPartial = state.issuePayStatus === 'PARTIAL';
+  $('issue-partial-group').classList.toggle('hidden', !isPartial);
+  if (isPartial) {
+    const paidNow = clampInt($('issue-paid-now-input').value || 0, 0, net);
+    $('issue-partial-due-hint').textContent = `(Due: Rs ${Math.max(0, net - paidNow)})`;
+  }
+  $('issue-method-group').classList.toggle('hidden', !(state.issuePayStatus === 'PAID' || state.issuePayStatus === 'PARTIAL'));
+}
+
 /* ─── Firestore Mutations ─── */
 async function issueToken(printAfter = false) {
   const refs = clinicRefs();
   const deskId = Number($('issue-desk-select').value || getActiveDesk().id);
   const desk = state.desks.find((d) => d.id === deskId) || getActiveDesk();
   const patientName = $('issue-patient-name').value.trim().slice(0, 100);
-  const rawFee = Number($('issue-fee-input').value || 0);
-  const paymentStatus = state.issuePayStatus;
-  const feeAmount = paymentStatus === 'FREE' ? 0 : Math.max(0, Math.min(1000000, Math.round(rawFee)));
-  const paymentMethod = paymentStatus === 'PAID' ? state.issuePayMethod : 'NONE';
+  const origInput = Number($('issue-fee-input').value || 0);
+  const discInput = Number($('issue-discount-input').value || 0);
+  const discReason = $('issue-discount-reason').value.trim();
+  const paidInput = state.issuePayStatus === 'PARTIAL' ? Number($('issue-paid-now-input').value || 0) : -1;
+
+  const billing = normalizeBilling({
+    feeAmount: origInput,
+    originalFee: origInput,
+    discountAmount: discInput,
+    discountReason: discReason,
+    paidAmount: paidInput,
+    paymentStatus: state.issuePayStatus,
+    paymentMethod: state.issuePayMethod,
+  });
+
   const newId = genId();
   const now = Date.now();
 
@@ -482,13 +946,20 @@ async function issueToken(printAfter = false) {
         deskName: desk.name.slice(0, 80),
         urduDeskName: (desk.urduName || '').slice(0, 80),
         status: 'WAITING',
-        feeAmount,
-        paymentStatus,
-        paymentMethod,
+        feeAmount: billing.feeAmount,
+        originalFee: billing.originalFee,
+        discountAmount: billing.discountAmount,
+        discountReason: billing.discountReason,
+        paidAmount: billing.paidAmount,
+        refundAmount: billing.refundAmount,
+        refundReason: billing.refundReason,
+        paymentStatus: billing.paymentStatus,
+        paymentMethod: billing.paymentMethod,
         issuedAtMillis: now,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
+      if (billing.refundedAtMillis != null) docData.refundedAtMillis = billing.refundedAtMillis;
       tx.set(refs.tokenDoc(newId), docData);
       if (snap.exists()) {
         tx.update(refs.settingsDoc, { nextTokenNumber: nextNum + 1, updatedAt: serverTimestamp() });
@@ -500,6 +971,10 @@ async function issueToken(printAfter = false) {
 
     state.latestSlipTokenId = created.id;
     $('issue-patient-name').value = '';
+    $('issue-discount-input').value = '0';
+    $('issue-discount-reason').value = '';
+    $('issue-paid-now-input').value = '0';
+    updateIssueBillingPreview();
     setSyncStatus('live');
     showToast(`Issued Token #${created.tokenNumber} · ${formatPaymentLabel(created)}`);
     renderSlip();
@@ -598,6 +1073,7 @@ async function callSpecificNumber() {
     const now = Date.now();
     const newId = genId();
     const settingsSnap = await getDoc(refs.settingsDoc);
+    const defaultFee = defaultFeeFor(desk.category, desk);
     const batch = writeBatch(state.db);
     const current = state.tokens.find((t) => t.status === 'SERVING');
     if (current) {
@@ -612,7 +1088,13 @@ async function callSpecificNumber() {
       deskName: desk.name.slice(0, 80),
       urduDeskName: (desk.urduName || '').slice(0, 80),
       status: 'SERVING',
-      feeAmount: defaultFeeFor(desk.category, desk),
+      feeAmount: defaultFee,
+      originalFee: defaultFee,
+      discountAmount: 0,
+      discountReason: '',
+      paidAmount: 0,
+      refundAmount: 0,
+      refundReason: '',
       paymentStatus: 'PENDING',
       paymentMethod: 'NONE',
       issuedAtMillis: now,
@@ -638,30 +1120,95 @@ async function callSpecificNumber() {
   }
 }
 
+/* ─── Payment Modal ─── */
+function syncPaymentModalFields() {
+  const status = $('modal-status-select').value;
+  const isFree = status === 'FREE';
+  const orig = isFree ? 0 : Math.max(0, Math.round(Number($('modal-orig-fee-input').value || 0)));
+  const disc = isFree ? 0 : clampInt($('modal-discount-input').value || 0, 0, orig);
+  const net = Math.max(0, orig - disc);
+  $('modal-orig-fee-input').disabled = isFree;
+  $('modal-discount-input').disabled = isFree;
+  $('modal-net-payable').textContent = `Rs ${net}`;
+  $('modal-paid-group').classList.toggle('hidden', status !== 'PARTIAL');
+  $('modal-refund-group').classList.toggle('hidden', status !== 'REFUNDED');
+  $('modal-method-group').classList.toggle('hidden', !(status === 'PAID' || status === 'PARTIAL' || status === 'REFUNDED'));
+}
+
 function openPaymentModal(tokenId) {
   const t = state.tokens.find((x) => x.id === tokenId);
   if (!t) return;
   state.editingPaymentTokenId = tokenId;
   $('pay-modal-title').textContent = `Payment · Token #${t.tokenNumber}`;
-  $('modal-fee-input').value = t.feeAmount;
+  $('modal-orig-fee-input').value = getEffectiveOriginalFee(t);
+  $('modal-discount-input').value = t.discountAmount || 0;
+  $('modal-discount-reason').value = t.discountReason || '';
   $('modal-status-select').value = t.paymentStatus;
+  $('modal-paid-input').value = getEffectivePaid(t);
+  $('modal-refund-input').value = getEffectiveRefund(t) || getEffectivePaid(t) || t.feeAmount;
+  $('modal-refund-reason').value = t.refundReason || '';
   $('modal-method-select').value = t.paymentMethod === 'NONE' ? 'CASH' : t.paymentMethod;
-  $('modal-method-group').classList.toggle('hidden', t.paymentStatus !== 'PAID');
+
+  const due = getDueAmount(t);
+  const fullBtn = $('modal-collect-full-btn');
+  fullBtn.classList.toggle('hidden', due <= 0);
+  fullBtn.textContent = `Collect Full Due (Rs ${due})`;
+  syncPaymentModalFields();
   $('payment-modal').classList.remove('hidden');
+}
+
+async function applyPaymentUpdate(tokenId, billingPatch) {
+  const existing = state.tokens.find((x) => x.id === tokenId);
+  const billing = normalizeBilling({
+    ...billingPatch,
+    existingRefundedAtMillis: existing?.refundedAtMillis ?? null,
+  });
+  const payload = {
+    feeAmount: billing.feeAmount,
+    originalFee: billing.originalFee,
+    discountAmount: billing.discountAmount,
+    discountReason: billing.discountReason,
+    paidAmount: billing.paidAmount,
+    refundAmount: billing.refundAmount,
+    refundReason: billing.refundReason,
+    paymentStatus: billing.paymentStatus,
+    paymentMethod: billing.paymentMethod,
+    updatedAt: serverTimestamp(),
+  };
+  if (billing.refundedAtMillis != null) {
+    payload.refundedAtMillis = billing.refundedAtMillis;
+  } else {
+    payload.refundedAtMillis = deleteField();
+  }
+  await updateDoc(clinicRefs().tokenDoc(tokenId), payload);
 }
 
 async function savePaymentModal() {
   const id = state.editingPaymentTokenId;
   if (!id) return;
+  const existing = state.tokens.find((x) => x.id === id);
   const status = $('modal-status-select').value;
-  const fee = status === 'FREE' ? 0 : Math.max(0, Math.min(1000000, Math.round(Number($('modal-fee-input').value || 0))));
-  const method = status === 'PAID' ? $('modal-method-select').value : 'NONE';
+  const orig = Number($('modal-orig-fee-input').value || 0);
+  const disc = Number($('modal-discount-input').value || 0);
+  const net = Math.max(0, orig - Math.min(disc, orig));
+  const paidInput = status === 'PARTIAL'
+    ? Number($('modal-paid-input').value || 0)
+    : status === 'REFUNDED'
+      ? Math.max(getEffectivePaid(existing || {}), Number($('modal-refund-input').value || 0))
+      : -1;
+  const refundInput = status === 'REFUNDED' ? Number($('modal-refund-input').value || 0) : 0;
+
   try {
-    await updateDoc(clinicRefs().tokenDoc(id), {
-      feeAmount: fee,
+    await applyPaymentUpdate(id, {
+      originalFee: orig,
+      discountAmount: disc,
+      discountReason: $('modal-discount-reason').value,
+      feeAmount: net,
+      paidAmount: paidInput,
+      refundAmount: refundInput,
+      refundReason: $('modal-refund-reason').value,
       paymentStatus: status,
-      paymentMethod: method,
-      updatedAt: serverTimestamp(),
+      paymentMethod: $('modal-method-select').value,
     });
     $('payment-modal').classList.add('hidden');
     setSyncStatus('live');
@@ -671,31 +1218,203 @@ async function savePaymentModal() {
   }
 }
 
-async function quickMarkPaid(tokenId) {
+async function collectFullDue(tokenId) {
   const t = state.tokens.find((x) => x.id === tokenId);
   if (!t) return;
+  const method = $('payment-modal').classList.contains('hidden')
+    ? (t.paymentMethod === 'NONE' ? 'CASH' : t.paymentMethod)
+    : $('modal-method-select').value;
   try {
-    await updateDoc(clinicRefs().tokenDoc(tokenId), {
+    await applyPaymentUpdate(tokenId, {
+      originalFee: getEffectiveOriginalFee(t),
+      discountAmount: t.discountAmount || 0,
+      discountReason: t.discountReason || '',
+      feeAmount: t.feeAmount,
+      paidAmount: t.feeAmount,
+      refundAmount: 0,
+      refundReason: '',
       paymentStatus: 'PAID',
-      paymentMethod: t.paymentMethod === 'NONE' ? 'CASH' : t.paymentMethod,
-      updatedAt: serverTimestamp(),
+      paymentMethod: method,
     });
+    $('payment-modal').classList.add('hidden');
     setSyncStatus('live');
-    showToast(`Token #${t.tokenNumber} marked Paid (Rs ${t.feeAmount})`);
+    showToast(`Token #${t.tokenNumber} paid in full (Rs ${t.feeAmount})`);
   } catch (err) {
-    reportError('Mark paid failed', err);
+    reportError('Collect due failed', err);
   }
 }
 
+/* ─── Expenses & Daily Closing Mutations ─── */
+async function addExpense(e) {
+  e.preventDefault();
+  const title = $('exp-title').value.trim().slice(0, 100);
+  const amount = clampInt($('exp-amount').value, 0, 10_000_000);
+  const category = $('exp-category').value;
+  const paymentMethod = $('exp-method').value;
+  const notes = $('exp-notes').value.trim().slice(0, 200);
+  if (!title || amount <= 0) {
+    showToast('Enter title and amount > 0');
+    return;
+  }
+  const id = genId();
+  try {
+    await setDoc(clinicRefs().expenseDoc(id), {
+      expenseId: id,
+      title,
+      category,
+      amount,
+      paymentMethod,
+      notes,
+      spentAtMillis: Date.now(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    $('expense-form').reset();
+    setSyncStatus('live');
+    showToast(`Expense recorded: ${title} (Rs ${amount})`);
+  } catch (err) {
+    reportError('Add expense failed', err);
+  }
+}
+
+async function deleteExpense(id) {
+  if (!confirm('Delete this expense entry?')) return;
+  try {
+    await deleteDoc(clinicRefs().expenseDoc(id));
+    setSyncStatus('live');
+    showToast('Expense removed');
+  } catch (err) {
+    reportError('Delete expense failed', err);
+  }
+}
+
+async function saveDailyClosing(e) {
+  e.preventDefault();
+  const dateKey = $('cls-date').value.trim();
+  if (!dateKeyToStartMillis(dateKey)) {
+    showToast('Select a valid date');
+    return;
+  }
+  const openingCash = clampInt($('cls-opening').value, 0, 100_000_000);
+  const actualRaw = $('cls-actual').value.trim();
+  if (actualRaw === '') {
+    showToast('Enter actual drawer cash counted');
+    return;
+  }
+  const actualCash = clampInt(actualRaw, 0, 100_000_000);
+  const notes = $('cls-notes').value.trim();
+  const rec = buildDailyClosing(dateKey, openingCash, actualCash, notes);
+  const ref = clinicRefs().closingDoc(dateKey);
+
+  try {
+    const existing = await getDoc(ref);
+    const payload = {
+      dateKey: rec.dateKey,
+      openingCash: rec.openingCash,
+      grossCollected: rec.grossCollected,
+      cashCollected: rec.cashCollected,
+      easypaisaCollected: rec.easypaisaCollected,
+      jazzcashCollected: rec.jazzcashCollected,
+      cardCollected: rec.cardCollected,
+      totalDiscounts: rec.totalDiscounts,
+      totalRefunds: rec.totalRefunds,
+      totalExpenses: rec.totalExpenses,
+      cashExpenses: rec.cashExpenses,
+      pendingDues: rec.pendingDues,
+      expectedDrawerCash: rec.expectedDrawerCash,
+      actualDrawerCash: rec.actualDrawerCash,
+      variance: rec.variance,
+      tokenCount: rec.tokenCount,
+      notes: rec.notes,
+      closedAtMillis: rec.closedAtMillis,
+      updatedAt: serverTimestamp(),
+    };
+    if (existing.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, { ...payload, createdAt: serverTimestamp() });
+    }
+    $('cls-actual').value = '';
+    $('cls-notes').value = '';
+    setSyncStatus('live');
+    showToast(`Daily closing saved for ${dateKey}`);
+  } catch (err) {
+    reportError('Save closing failed', err);
+  }
+}
+
+async function deleteClosing(dateKey) {
+  if (!confirm(`Delete daily closing report for ${dateKey}?`)) return;
+  try {
+    await deleteDoc(clinicRefs().closingDoc(dateKey));
+    setSyncStatus('live');
+    showToast(`Closing ${dateKey} deleted`);
+  } catch (err) {
+    reportError('Delete closing failed', err);
+  }
+}
+
+/* ─── Edit Desk Modal ─── */
+function openDeskModal(deskId) {
+  const desk = state.desks.find((d) => d.id === deskId);
+  if (!desk) return;
+  state.editingDeskId = deskId;
+  $('dm-name').value = desk.name;
+  $('dm-urdu').value = desk.urduName || '';
+  $('dm-fee').value = desk.defaultFee != null ? desk.defaultFee : '';
+  $('dm-commission').value = desk.commissionPercent != null ? desk.commissionPercent : 0;
+  $('desk-modal').classList.remove('hidden');
+}
+
+async function saveDeskModal() {
+  const id = state.editingDeskId;
+  if (!id) return;
+  const name = $('dm-name').value.trim().slice(0, 80);
+  if (!name) { showToast('Room name cannot be empty'); return; }
+  const feeRaw = $('dm-fee').value.trim();
+  const commRaw = $('dm-commission').value.trim();
+  const payload = {
+    name,
+    urduName: $('dm-urdu').value.trim().slice(0, 80),
+    updatedAt: serverTimestamp(),
+  };
+  if (feeRaw === '') payload.defaultFee = deleteField();
+  else payload.defaultFee = clampInt(feeRaw, 0, 1_000_000);
+  if (commRaw === '') payload.commissionPercent = 0;
+  else payload.commissionPercent = clampInt(commRaw, 0, 100);
+  try {
+    await updateDoc(clinicRefs().deskDoc(id), payload);
+    $('desk-modal').classList.add('hidden');
+    setSyncStatus('live');
+    showToast(`Updated "${name}"`);
+  } catch (err) {
+    reportError('Update room failed', err);
+  }
+}
+
+/* ─── Print Receipt, Excel CSV & Printable PDF Report ─── */
 function printReceipt(token) {
-  const win = window.open('', '_blank', 'width=360,height=520');
+  const win = window.open('', '_blank', 'width=360,height=560');
   if (!win) { showToast('Allow pop-ups to print receipt'); return; }
   const payText = formatPaymentLabel(token);
   const ahead = state.tokens.filter((t) => t.status === 'WAITING' && t.tokenNumber < token.tokenNumber).length;
+  const orig = getEffectiveOriginalFee(token);
+  const paid = getEffectivePaid(token);
+  const due = getDueAmount(token);
+  const refund = getEffectiveRefund(token);
+  const billingLines = [];
+  if (token.discountAmount > 0) {
+    billingLines.push(`Orig Rs ${orig} · Disc -Rs ${token.discountAmount}${token.discountReason ? ' (' + escapeHtml(token.discountReason) + ')' : ''}`);
+  }
+  if (token.paymentStatus === 'PARTIAL') {
+    billingLines.push(`Paid Rs ${paid} · Due Rs ${due}`);
+  } else if (token.paymentStatus === 'REFUNDED' && refund > 0) {
+    billingLines.push(`Refunded Rs ${refund}${token.refundReason ? ' (' + escapeHtml(token.refundReason) + ')' : ''}`);
+  }
   win.document.write(`<!DOCTYPE html><html><head><title>Token #${token.tokenNumber}</title>
     <style>body{font-family:sans-serif;text-align:center;padding:18px;max-width:270px;margin:auto;border:1px dashed #333}
     .big{font-size:52px;font-weight:900;margin:6px 0}.pay{border:1px solid #333;padding:4px 10px;display:inline-block;margin-top:8px;font-weight:700;font-size:12px}
-    hr{border:none;border-top:1px dashed #999;margin:10px 0}</style></head>
+    .meta{font-size:11px;color:#444;margin-top:5px}hr{border:none;border-top:1px dashed #999;margin:10px 0}</style></head>
     <body onload="window.print();setTimeout(()=>window.close(),300)">
     <div style="font-size:13px;font-weight:800;letter-spacing:1px">${escapeHtml(state.settings.clinicName.toUpperCase())}</div>
     <hr/><div style="font-size:12px;color:#555">TOKEN NUMBER</div>
@@ -703,35 +1422,218 @@ function printReceipt(token) {
     ${token.patientName ? `<div style="font-size:15px;font-weight:700">${escapeHtml(token.patientName)}</div>` : ''}
     <div style="font-size:15px;font-weight:700;margin-top:6px">${escapeHtml(token.deskName)}</div>
     <div style="font-size:12px;color:#555">${escapeHtml(token.category)}</div>
-    <div class="pay">${escapeHtml(payText)}</div><hr/>
+    <div class="pay">${escapeHtml(payText)}</div>
+    ${billingLines.map((l) => `<div class="meta">${l}</div>`).join('')}
+    <hr/>
     <div style="font-size:11px;color:#555">${escapeHtml(new Date(token.issuedAtMillis).toLocaleString())}</div>
     <div style="font-size:12px;font-weight:700;margin-top:4px">Patients ahead: ${ahead}</div>
     </body></html>`);
   win.document.close();
 }
 
+function csvCell(v) {
+  return `"${String(v ?? '').replaceAll('"', '""')}"`;
+}
+
 function exportPaymentsCsv() {
-  const header = ['TokenNumber', 'PatientName', 'Category', 'Room', 'QueueStatus', 'FeePKR', 'PaymentStatus', 'PaymentMethod', 'IssuedAt'];
-  const rows = state.tokens.map((t) => [
-    t.tokenNumber,
-    `"${(t.patientName || '').replaceAll('"', '""')}"`,
-    t.category,
-    `"${(t.deskName || '').replaceAll('"', '""')}"`,
-    t.status,
-    t.feeAmount,
-    t.paymentStatus,
-    t.paymentMethod,
-    `"${new Date(t.issuedAtMillis).toISOString()}"`,
-  ]);
-  const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const { tokens, expenses, summary, doctorShares } = getFilteredPeriodData();
+  const lines = [
+    '\uFEFFCLINIC QUEUE - FINANCIAL REPORT',
+    `Clinic,${csvCell(state.settings.clinicName)}`,
+    `Period,${csvCell(summary.rangeLabel)}`,
+    '',
+    'SUMMARY,AMOUNT (PKR)',
+    `Total Tokens,${summary.tokenCount}`,
+    `Gross Collected,${summary.grossCollected}`,
+    `Total Refunds,${summary.totalRefunds}`,
+    `Net Collected,${summary.netCollected}`,
+    `Total Discounts,${summary.totalDiscounts}`,
+    `Pending Dues,${summary.pendingDues}`,
+    `Total Expenses,${summary.totalExpenses}`,
+    `Net Profit,${summary.netProfit}`,
+    `Cash Collected,${summary.cashCollected}`,
+    `Easypaisa Collected,${summary.easypaisaCollected}`,
+    `JazzCash Collected,${summary.jazzcashCollected}`,
+    `Card Collected,${summary.cardCollected}`,
+    `Cash Refunds,${summary.cashRefunds}`,
+    `Cash Expenses,${summary.cashExpenses}`,
+    '',
+    'DOCTOR / ROOM COMMISSION SHARE',
+    'Room,Category,Total Patients,Completed,Gross PKR,Refunds PKR,Net Collected PKR,Share %,Doctor Share PKR,Clinic Share PKR',
+    ...doctorShares.map((r) => [
+      csvCell(r.deskName), csvCell(r.category), r.totalPatients, r.completedCount,
+      r.grossCollected, r.refunds, r.netCollected, r.commissionPercent, r.doctorShare, r.clinicShare,
+    ].join(',')),
+    '',
+    'TOKENS & PAYMENTS LEDGER',
+    'Token #,Patient,Category,Room,Queue Status,Original Fee,Discount,Discount Reason,Net Fee,Paid,Due,Refund,Refund Reason,Payment Status,Method,Issued At',
+    ...tokens.map((t) => [
+      t.tokenNumber, csvCell(t.patientName), csvCell(t.category), csvCell(t.deskName), t.status,
+      getEffectiveOriginalFee(t), t.discountAmount || 0, csvCell(t.discountReason), t.feeAmount,
+      getEffectivePaid(t), getDueAmount(t), getEffectiveRefund(t), csvCell(t.refundReason),
+      t.paymentStatus, t.paymentMethod, csvCell(new Date(t.issuedAtMillis).toISOString()),
+    ].join(',')),
+    '',
+    'EXPENSES (CASHBOOK)',
+    'Date,Title,Category,Method,Amount PKR,Notes',
+    ...expenses.slice().reverse().map((e) => [
+      csvCell(new Date(e.spentAtMillis).toISOString()), csvCell(e.title),
+      csvCell(EXPENSE_LABELS[e.category] || e.category), e.paymentMethod, e.amount, csvCell(e.notes),
+    ].join(',')),
+  ];
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `clinic-payments-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `clinic-report-${todayDateKey()}.csv`;
   a.click();
+  showToast('Excel CSV report downloaded');
+}
+
+function printFinancialReport() {
+  const { tokens, expenses, summary, doctorShares } = getFilteredPeriodData();
+  const dues = tokens.filter((t) => getDueAmount(t) > 0);
+  const latestClosing = state.closings[0] || null;
+  const win = window.open('', '_blank', 'width=900,height=700');
+  if (!win) { showToast('Allow pop-ups to print / save PDF report'); return; }
+
+  const shareRows = doctorShares.length
+    ? doctorShares.map((r) => `<tr>
+        <td>${escapeHtml(r.deskName)}</td>
+        <td class="num">${r.totalPatients} (${r.completedCount})</td>
+        <td class="num">Rs ${r.grossCollected}</td>
+        <td class="num">Rs ${r.refunds}</td>
+        <td class="num">${r.commissionPercent}%</td>
+        <td class="num"><strong>Rs ${r.doctorShare}</strong></td>
+        <td class="num">Rs ${r.clinicShare}</td>
+      </tr>`).join('')
+    : '<tr><td colspan="7" class="muted">No room activity in this period</td></tr>';
+
+  const duesRows = dues.length
+    ? dues.map((t) => `<tr>
+        <td>#${t.tokenNumber}</td>
+        <td>${escapeHtml(t.patientName || 'Walk-in')}</td>
+        <td>${escapeHtml(t.deskName)}</td>
+        <td class="num">Rs ${getEffectivePaid(t)} / ${t.feeAmount}</td>
+        <td class="num"><strong>Rs ${getDueAmount(t)}</strong></td>
+      </tr>`).join('')
+    : '<tr><td colspan="5" class="muted">No pending dues</td></tr>';
+
+  const expRows = expenses.length
+    ? expenses.map((e) => `<tr>
+        <td>${escapeHtml(formatDateTime(e.spentAtMillis))}</td>
+        <td>${escapeHtml(e.title)}</td>
+        <td>${escapeHtml(EXPENSE_LABELS[e.category] || e.category)}</td>
+        <td>${escapeHtml(e.paymentMethod)}</td>
+        <td class="num">Rs ${e.amount}</td>
+      </tr>`).join('')
+    : '<tr><td colspan="5" class="muted">No expenses recorded</td></tr>';
+
+  const closingHtml = latestClosing ? `
+    <h3>Latest Cashbook Closing (${escapeHtml(latestClosing.dateKey)})</h3>
+    <table>
+      <tr><th>Opening Cash</th><th>Cash In</th><th>Cash Exp</th><th>Expected</th><th>Actual</th><th>Variance</th></tr>
+      <tr>
+        <td class="num">Rs ${latestClosing.openingCash}</td>
+        <td class="num">Rs ${latestClosing.cashCollected}</td>
+        <td class="num">Rs ${latestClosing.cashExpenses}</td>
+        <td class="num"><strong>Rs ${latestClosing.expectedDrawerCash}</strong></td>
+        <td class="num">Rs ${latestClosing.actualDrawerCash}</td>
+        <td class="num"><strong>Rs ${latestClosing.variance}</strong></td>
+      </tr>
+    </table>
+    ${latestClosing.notes ? `<p class="muted">Note: ${escapeHtml(latestClosing.notes)}</p>` : ''}
+  ` : '';
+
+  win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"/>
+    <title>${escapeHtml(state.settings.clinicName)} - Financial Report</title>
+    <style>
+      body{font-family:Arial,sans-serif;color:#0F172A;margin:24px;font-size:12px}
+      h1{margin:0;font-size:20px;color:#1E2952}
+      h3{margin:18px 0 8px;font-size:13px;color:#1E2952;border-bottom:1px solid #CBD5E1;padding-bottom:4px}
+      .sub{color:#64748B;font-size:11px;margin-top:3px}
+      .kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin:14px 0}
+      .kpi{border:1px solid #CBD5E1;border-radius:6px;padding:10px;background:#F8FAFC}
+      .kpi .lbl{font-size:9px;color:#64748B;text-transform:uppercase;font-weight:bold}
+      .kpi .val{font-size:15px;font-weight:bold;margin-top:4px}
+      table{width:100%;border-collapse:collapse;margin-top:6px}
+      th,td{border:1px solid #CBD5E1;padding:6px 8px;text-align:left}
+      th{background:#EEF2F9;font-size:11px;color:#1E2952}
+      .num{text-align:right;font-family:monospace}
+      .muted{color:#64748B}
+    </style></head>
+    <body onload="window.print()">
+      <h1>${escapeHtml(state.settings.clinicName)}</h1>
+      <div class="sub">Financial Summary Report · Period: <strong>${escapeHtml(summary.rangeLabel)}</strong> · Generated: ${escapeHtml(new Date().toLocaleString())}</div>
+      <div class="kpis">
+        <div class="kpi"><div class="lbl">Net Collected</div><div class="val">Rs ${summary.netCollected}</div></div>
+        <div class="kpi"><div class="lbl">Pending Dues</div><div class="val">Rs ${summary.pendingDues}</div></div>
+        <div class="kpi"><div class="lbl">Discounts</div><div class="val">Rs ${summary.totalDiscounts}</div></div>
+        <div class="kpi"><div class="lbl">Refunds</div><div class="val">Rs ${summary.totalRefunds}</div></div>
+        <div class="kpi"><div class="lbl">Expenses</div><div class="val">Rs ${summary.totalExpenses}</div></div>
+        <div class="kpi"><div class="lbl">Net Profit</div><div class="val">Rs ${summary.netProfit}</div></div>
+      </div>
+      <h3>Payment Method Breakdown</h3>
+      <table>
+        <tr><th>Cash</th><th>Easypaisa</th><th>JazzCash</th><th>Card</th><th>Cash Refunds</th><th>Total Tokens</th></tr>
+        <tr>
+          <td class="num">Rs ${summary.cashCollected}</td>
+          <td class="num">Rs ${summary.easypaisaCollected}</td>
+          <td class="num">Rs ${summary.jazzcashCollected}</td>
+          <td class="num">Rs ${summary.cardCollected}</td>
+          <td class="num">Rs ${summary.cashRefunds}</td>
+          <td class="num">${summary.tokenCount}</td>
+        </tr>
+      </table>
+      <h3>Doctor / Room Commission Share</h3>
+      <table>
+        <tr><th>Doctor / Room</th><th class="num">Patients (Done)</th><th class="num">Gross</th><th class="num">Refunds</th><th class="num">Share %</th><th class="num">Doctor Share</th><th class="num">Clinic Share</th></tr>
+        ${shareRows}
+      </table>
+      <h3>Pending Dues (${dues.length})</h3>
+      <table>
+        <tr><th>Token</th><th>Patient</th><th>Room</th><th class="num">Paid / Fee</th><th class="num">Due</th></tr>
+        ${duesRows}
+      </table>
+      <h3>Expenses / Cashbook (${expenses.length})</h3>
+      <table>
+        <tr><th>Date</th><th>Title</th><th>Category</th><th>Method</th><th class="num">Amount</th></tr>
+        ${expRows}
+      </table>
+      ${closingHtml}
+    </body></html>`);
+  win.document.close();
 }
 
 /* ─── Renderers ─── */
+function renderClosingPreview() {
+  const dateKey = $('cls-date').value || todayDateKey();
+  const opening = Number($('cls-opening').value || 0);
+  const actualRaw = $('cls-actual').value.trim();
+  const rec = buildDailyClosing(dateKey, opening, Number(actualRaw || 0));
+  $('cls-cash-in').textContent = `Rs ${rec.cashCollected}`;
+  $('cls-cash-refunds').textContent = `- Rs ${rec.cashRefunds}`;
+  $('cls-cash-exp').textContent = `- Rs ${rec.cashExpenses}`;
+  $('cls-digital-in').textContent = `Rs ${rec.easypaisaCollected + rec.jazzcashCollected + rec.cardCollected}`;
+  $('cls-expected').textContent = `Rs ${rec.expectedDrawerCash}`;
+
+  const banner = $('cls-variance-banner');
+  if (actualRaw === '') {
+    banner.classList.add('hidden');
+  } else {
+    banner.classList.remove('hidden', 'exact', 'excess', 'short');
+    if (rec.variance === 0) {
+      banner.classList.add('exact');
+      banner.textContent = 'Exact Match (Variance Rs 0)';
+    } else if (rec.variance > 0) {
+      banner.classList.add('excess');
+      banner.textContent = `Cash Excess: +Rs ${rec.variance}`;
+    } else {
+      banner.classList.add('short');
+      banner.textContent = `Cash Short: -Rs ${-rec.variance}`;
+    }
+  }
+}
+
 function renderAll() {
   $('sidebar-clinic-name').textContent = state.settings.clinicName;
   $('tv-clinic-name').textContent = state.settings.clinicName.toUpperCase();
@@ -742,28 +1644,40 @@ function renderAll() {
   const noshow = state.tokens.filter((t) => t.status === 'NO_SHOW');
   const serving = state.tokens.find((t) => t.status === 'SERVING');
 
-  const collected = state.tokens.filter((t) => t.paymentStatus === 'PAID').reduce((s, t) => s + t.feeAmount, 0);
-  const pending = state.tokens.filter((t) => t.paymentStatus === 'PENDING').reduce((s, t) => s + t.feeAmount, 0);
-  const cash = state.tokens.filter((t) => t.paymentStatus === 'PAID' && t.paymentMethod === 'CASH').reduce((s, t) => s + t.feeAmount, 0);
-  const digital = collected - cash;
-
+  // Topbar shows overall live totals matching Android header
+  const allSummary = summarizeAccounting('All', state.tokens, state.expenses);
   $('stat-waiting').textContent = waiting.length;
-  $('stat-collected').textContent = `Rs ${collected}`;
-  $('stat-pending').textContent = `Rs ${pending}`;
+  $('stat-collected').textContent = `Rs ${allSummary.netCollected}`;
+  $('stat-pending').textContent = `Rs ${allSummary.pendingDues}`;
   $('qf-waiting').textContent = waiting.length;
   $('qf-done').textContent = done.length;
   $('qf-noshow').textContent = noshow.length;
-  $('rev-collected').textContent = `Rs ${collected}`;
-  $('rev-pending').textContent = `Rs ${pending}`;
-  $('rev-cash').textContent = `Rs ${cash}`;
-  $('rev-digital').textContent = `Rs ${digital}`;
+
+  // Period-filtered Accounts tab
+  const { label, tokens: pTokens, expenses: pExpenses, summary: pSum, doctorShares } = getFilteredPeriodData();
+  $('ledger-period-sub').textContent = label;
+  $('rev-collected').textContent = `Rs ${pSum.netCollected}`;
+  $('rev-methods-sub').textContent = `Cash Rs ${pSum.cashCollected} · Digital Rs ${pSum.digitalCollected}`;
+  $('rev-pending').textContent = `Rs ${pSum.pendingDues}`;
+  const pDuesCount = pTokens.filter((t) => getDueAmount(t) > 0).length;
+  $('rev-pending-sub').textContent = `${pDuesCount} token(s) due`;
+  $('subtab-dues-count').textContent = pDuesCount;
+  $('rev-discounts').textContent = `Rs ${pSum.totalDiscounts}`;
+  $('rev-refunds').textContent = `Rs ${pSum.totalRefunds}`;
+  $('rev-refunds-sub').textContent = `${pSum.refundedCount} refunded`;
+  $('rev-expenses').textContent = `Rs ${pSum.totalExpenses}`;
+  $('rev-expenses-sub').textContent = `${pExpenses.length} cashbook items`;
+  $('rev-profit').textContent = `Rs ${pSum.netProfit}`;
+  const profitCard = $('kpi-profit-card');
+  profitCard.classList.toggle('emerald', pSum.netProfit >= 0);
+  profitCard.classList.toggle('crimson', pSum.netProfit < 0);
 
   // Serving card
   if (serving) {
     $('serving-number').textContent = `#${serving.tokenNumber}`;
     $('serving-meta').textContent = serving.patientName ? `${serving.deskName} · ${serving.patientName}` : serving.deskName;
     $('serving-payment').textContent = formatPaymentLabel(serving);
-    $('serving-payment').style.color = serving.paymentStatus === 'PAID' ? '#059669' : serving.paymentStatus === 'PENDING' ? '#D97706' : '#2563EB';
+    $('serving-payment').style.color = serving.paymentStatus === 'PAID' ? '#059669' : serving.paymentStatus === 'REFUNDED' ? '#DC2626' : (serving.paymentStatus === 'PENDING' || serving.paymentStatus === 'PARTIAL') ? '#D97706' : '#2563EB';
   } else {
     $('serving-number').textContent = '—';
     $('serving-meta').textContent = 'No patient currently at desk';
@@ -782,7 +1696,8 @@ function renderAll() {
   } else {
     qEl.innerHTML = filtered.map((t) => {
       const numCls = t.status === 'DONE' ? 'done' : t.status === 'NO_SHOW' ? 'noshow' : '';
-      const payCls = t.paymentStatus === 'PAID' ? 'paid' : t.paymentStatus === 'PENDING' ? 'pending' : 'free';
+      const payCls = t.paymentStatus.toLowerCase();
+      const due = getDueAmount(t);
       return `<div class="q-item">
         <div class="q-left">
           <div class="q-num ${numCls}">#${t.tokenNumber}</div>
@@ -793,7 +1708,7 @@ function renderAll() {
           </div>
         </div>
         <div class="q-actions">
-          ${t.paymentStatus === 'PENDING' ? `<button class="btn btn-emerald" data-markpaid="${t.id}">Mark Paid</button>` : ''}
+          ${due > 0 ? `<button class="btn btn-emerald" data-collectfull="${t.id}">Collect Rs ${due}</button>` : ''}
           ${t.status === 'WAITING' ? `<button class="btn btn-outline" data-noshow="${t.id}">Skip</button>` : ''}
           ${t.status === 'NO_SHOW' ? `<button class="btn btn-outline" data-recall="${t.id}">Recall</button>` : ''}
           <button class="btn btn-primary" data-call="${t.id}">Call</button>
@@ -802,23 +1717,75 @@ function renderAll() {
     }).join('');
   }
 
-  // Payments Table
+  // Payments Ledger & Dues Table
   const payFilter = $('pay-filter-select').value;
-  const pList = state.tokens.slice().reverse().filter((t) => payFilter === 'ALL' || t.paymentStatus === payFilter);
-  const tbody = $('payments-tbody');
-  tbody.innerHTML = pList.length ? pList.map((t) => `
-    <tr>
-      <td class="mono"><strong>#${t.tokenNumber}</strong></td>
+  const pList = pTokens.slice().reverse().filter((t) => {
+    if (payFilter === 'ALL') return true;
+    if (payFilter === 'DUES') return getDueAmount(t) > 0;
+    return t.paymentStatus === payFilter;
+  });
+  $('payments-tbody').innerHTML = pList.length ? pList.map((t) => {
+    const due = getDueAmount(t);
+    const paid = getEffectivePaid(t);
+    const refund = getEffectiveRefund(t);
+    return `<tr>
+      <td class="mono"><strong>#${t.tokenNumber}</strong><div class="q-sub">${formatTime(t.issuedAtMillis)}</div></td>
       <td>${escapeHtml(t.patientName || '—')}</td>
       <td>${escapeHtml(t.deskName)}</td>
-      <td>${escapeHtml(t.status)}</td>
-      <td class="mono">Rs ${t.feeAmount}</td>
-      <td><span class="pay-tag ${t.paymentStatus.toLowerCase()}" data-pay="${t.id}">${escapeHtml(t.paymentStatus)}${t.paymentStatus === 'PAID' ? ' · ' + escapeHtml(t.paymentMethod) : ''}</span></td>
+      <td class="num">Rs ${t.feeAmount}${t.discountAmount > 0 ? `<div class="q-sub" title="${escapeHtml(t.discountReason)}">-${t.discountAmount} disc</div>` : ''}</td>
+      <td class="num">Rs ${paid}${due > 0 ? `<div style="color:var(--amber);font-size:11px;font-weight:700">Due ${due}</div>` : ''}${refund > 0 ? `<div style="color:var(--crimson);font-size:11px;font-weight:700">Ref ${refund}</div>` : ''}</td>
+      <td><span class="pay-tag ${t.paymentStatus.toLowerCase()}" data-pay="${t.id}">${escapeHtml(t.paymentStatus)}${(t.paymentStatus === 'PAID' || t.paymentStatus === 'PARTIAL' || t.paymentStatus === 'REFUNDED') ? ' · ' + escapeHtml(t.paymentMethod) : ''}</span></td>
       <td>
-        ${t.paymentStatus === 'PENDING' ? `<button class="btn btn-emerald" style="padding:5px 9px;font-size:12px" data-markpaid="${t.id}">Mark Paid</button>` : `<button class="btn btn-outline" style="padding:5px 9px;font-size:12px" data-pay="${t.id}">Edit</button>`}
+        <div class="row-actions">
+          ${due > 0 ? `<button class="btn btn-emerald" style="padding:5px 9px;font-size:12px" data-collectfull="${t.id}">Collect</button>` : ''}
+          <button class="btn btn-outline" style="padding:5px 9px;font-size:12px" data-pay="${t.id}">Edit</button>
+        </div>
       </td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="7" class="empty-msg">No payment records in this period.</td></tr>';
+
+  // Expenses Table
+  $('exp-list-total').textContent = `Rs ${pSum.totalExpenses}`;
+  $('expenses-tbody').innerHTML = pExpenses.length ? pExpenses.map((e) => `
+    <tr>
+      <td class="mono">${escapeHtml(formatDateTime(e.spentAtMillis))}</td>
+      <td><strong>${escapeHtml(e.title)}</strong></td>
+      <td>${escapeHtml(EXPENSE_LABELS[e.category] || e.category)}</td>
+      <td>${escapeHtml(e.paymentMethod)}</td>
+      <td class="num" style="color:var(--crimson);font-weight:700">Rs ${e.amount}</td>
+      <td>${escapeHtml(e.notes || '—')}</td>
+      <td><button class="btn btn-outline" style="padding:5px 9px;font-size:12px" data-delexp="${e.id}">Delete</button></td>
     </tr>
-  `).join('') : '<tr><td colspan="7" class="empty-msg">No payment records yet.</td></tr>';
+  `).join('') : '<tr><td colspan="7" class="empty-msg">No expenses recorded in this period.</td></tr>';
+
+  // Saved Closings Table
+  $('closings-tbody').innerHTML = state.closings.length ? state.closings.map((c) => `
+    <tr>
+      <td class="mono"><strong>${escapeHtml(c.dateKey)}</strong></td>
+      <td class="num">Rs ${c.openingCash}</td>
+      <td class="num">Rs ${c.cashCollected}</td>
+      <td class="num">Rs ${c.cashExpenses}</td>
+      <td class="num"><strong>Rs ${c.expectedDrawerCash}</strong></td>
+      <td class="num">Rs ${c.actualDrawerCash}</td>
+      <td class="num" style="font-weight:700;color:${c.variance === 0 ? 'var(--emerald)' : c.variance > 0 ? 'var(--blue)' : 'var(--crimson)'}">${c.variance >= 0 ? '+Rs ' + c.variance : '-Rs ' + (-c.variance)}</td>
+      <td><button class="btn btn-outline" style="padding:5px 9px;font-size:12px" data-delclosing="${escapeHtml(c.dateKey)}">Delete</button></td>
+    </tr>
+  `).join('') : '<tr><td colspan="8" class="empty-msg">No daily closings saved yet.</td></tr>';
+
+  // Doctor Commission Share Table
+  $('doctor-shares-tbody').innerHTML = doctorShares.length ? doctorShares.map((r) => `
+    <tr>
+      <td><strong>${escapeHtml(r.deskName)}</strong></td>
+      <td>${escapeHtml(r.category)}</td>
+      <td class="num">${r.totalPatients} (${r.completedCount})</td>
+      <td class="num">Rs ${r.grossCollected}</td>
+      <td class="num" style="color:${r.refunds > 0 ? 'var(--crimson)' : 'var(--muted)'}">Rs ${r.refunds}</td>
+      <td class="num" style="color:var(--blue);font-weight:700">Rs ${r.netCollected}</td>
+      <td class="num">${r.commissionPercent}%</td>
+      <td class="num" style="color:var(--emerald);font-weight:700">Rs ${r.doctorShare}</td>
+      <td class="num">Rs ${r.clinicShare}</td>
+    </tr>
+  `).join('') : '<tr><td colspan="9" class="empty-msg">No doctor/room activity in this period.</td></tr>';
 
   // TV Display
   $('tv-serving-num').textContent = serving ? serving.tokenNumber : '—';
@@ -830,6 +1797,7 @@ function renderAll() {
     ? recent.map((t) => `<div class="tv-recent-item"><span class="mono">#${t.tokenNumber}</span><span>${escapeHtml(t.deskName)}</span></div>`).join('')
     : '<div class="empty-msg" style="color:#94A3B8">No previous calls yet</div>';
 
+  renderClosingPreview();
   renderSlip();
   updateSyncMeta();
 }
@@ -844,9 +1812,12 @@ function renderDesks() {
     <div class="desk-row">
       <div>
         <strong>${escapeHtml(d.name)}</strong>
-        <div class="q-sub">${escapeHtml(d.category)}${d.urduName ? ' · Urdu: ' + escapeHtml(d.urduName) : ''}${d.defaultFee != null ? ' · Fee: Rs ' + d.defaultFee : ''}</div>
+        <div class="q-sub">${escapeHtml(d.category)}${d.urduName ? ' · Urdu: ' + escapeHtml(d.urduName) : ''}${d.defaultFee != null ? ' · Fee: Rs ' + d.defaultFee : ''} · Share: ${d.commissionPercent ?? 0}%</div>
       </div>
-      ${state.desks.length > 1 ? `<button class="btn btn-outline" data-deldesk="${d.id}">Remove</button>` : ''}
+      <div class="desk-actions">
+        <button class="btn btn-outline" style="padding:6px 10px;font-size:12px" data-editdesk="${d.id}">Edit</button>
+        ${state.desks.length > 1 ? `<button class="btn btn-outline" style="padding:6px 10px;font-size:12px" data-deldesk="${d.id}">Remove</button>` : ''}
+      </div>
     </div>
   `).join('');
 }
@@ -867,6 +1838,7 @@ function renderSlip() {
     <div style="font-weight:700;margin-top:4px">${escapeHtml(token.deskName)}</div>
     <div class="q-sub">${escapeHtml(token.category)} · ${formatTime(token.issuedAtMillis)}</div>
     <div class="slip-pay-badge">${escapeHtml(formatPaymentLabel(token))}</div>
+    ${token.discountAmount > 0 ? `<div class="q-sub">Orig Rs ${getEffectiveOriginalFee(token)} · Disc -Rs ${token.discountAmount}${token.discountReason ? ' (' + escapeHtml(token.discountReason) + ')' : ''}</div>` : ''}
     <div class="q-sub">Patients ahead: <strong>${ahead}</strong></div>
   `;
   $('print-slip-btn').disabled = false;
@@ -890,6 +1862,7 @@ function syncSettingsForm() {
 function updateIssueFeeDefault() {
   const desk = state.desks.find((d) => d.id === Number($('issue-desk-select').value));
   $('issue-fee-input').value = defaultFeeFor(state.issueCategory, desk);
+  updateIssueBillingPreview();
 }
 
 /* ─── Wire Events ─── */
@@ -943,6 +1916,29 @@ document.querySelectorAll('.nav-item').forEach((btn) => {
   };
 });
 
+// Report range chips & custom dates
+document.querySelectorAll('#report-range-chips .chip').forEach((c) => {
+  c.onclick = () => {
+    state.reportRange = c.dataset.range;
+    document.querySelectorAll('#report-range-chips .chip').forEach((x) => x.classList.toggle('active', x === c));
+    $('custom-range-row').classList.toggle('hidden', state.reportRange !== 'CUSTOM');
+    renderAll();
+  };
+});
+$('report-from-date').onchange = (e) => { state.customFrom = e.target.value; renderAll(); };
+$('report-to-date').onchange = (e) => { state.customTo = e.target.value; renderAll(); };
+
+// Payments sub-tabs
+document.querySelectorAll('.subtab-btn').forEach((btn) => {
+  btn.onclick = () => {
+    state.paySubTab = btn.dataset.paysub;
+    document.querySelectorAll('.subtab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    $('paysub-ledger').classList.toggle('hidden', state.paySubTab !== 'ledger');
+    $('paysub-cashbook').classList.toggle('hidden', state.paySubTab !== 'cashbook');
+    $('paysub-doctors').classList.toggle('hidden', state.paySubTab !== 'doctors');
+  };
+});
+
 // Call controls
 $('active-desk-select').onchange = async (e) => {
   try {
@@ -967,7 +1963,7 @@ document.querySelectorAll('.seg-btn').forEach((btn) => {
   };
 });
 
-// Delegated clicks for queue/payments/desks
+// Delegated clicks for queue/payments/expenses/closings/desks
 document.body.addEventListener('click', async (e) => {
   const t = e.target.closest('button, .pay-tag');
   if (!t) return;
@@ -981,8 +1977,11 @@ document.body.addEventListener('click', async (e) => {
       await updateDoc(clinicRefs().tokenDoc(t.dataset.recall), { status: 'WAITING', calledAtMillis: deleteField(), completedAtMillis: deleteField(), updatedAt: serverTimestamp() });
       setSyncStatus('live');
       showToast('Token returned to queue');
-    } else if (t.dataset.markpaid) await quickMarkPaid(Number(t.dataset.markpaid));
+    } else if (t.dataset.collectfull) await collectFullDue(Number(t.dataset.collectfull));
     else if (t.dataset.pay) openPaymentModal(Number(t.dataset.pay));
+    else if (t.dataset.delexp) await deleteExpense(Number(t.dataset.delexp));
+    else if (t.dataset.delclosing) await deleteClosing(t.dataset.delclosing);
+    else if (t.dataset.editdesk) openDeskModal(Number(t.dataset.editdesk));
     else if (t.dataset.deldesk && confirm('Remove this room?')) {
       await deleteDoc(clinicRefs().deskDoc(t.dataset.deldesk));
       setSyncStatus('live');
@@ -993,7 +1992,7 @@ document.body.addEventListener('click', async (e) => {
   }
 });
 
-// Issue form chips
+// Issue form chips & live billing math
 document.querySelectorAll('#issue-cat-chips .chip').forEach((c) => {
   c.onclick = () => {
     state.issueCategory = c.dataset.cat;
@@ -1004,12 +2003,14 @@ document.querySelectorAll('#issue-cat-chips .chip').forEach((c) => {
   };
 });
 $('issue-desk-select').onchange = updateIssueFeeDefault;
+$('issue-fee-input').oninput = updateIssueBillingPreview;
+$('issue-discount-input').oninput = updateIssueBillingPreview;
+$('issue-paid-now-input').oninput = updateIssueBillingPreview;
 document.querySelectorAll('#issue-pay-status-chips .chip').forEach((c) => {
   c.onclick = () => {
     state.issuePayStatus = c.dataset.pstatus;
     document.querySelectorAll('#issue-pay-status-chips .chip').forEach((x) => x.classList.toggle('active', x === c));
-    $('issue-fee-input').disabled = state.issuePayStatus === 'FREE';
-    $('issue-method-group').classList.toggle('hidden', state.issuePayStatus !== 'PAID');
+    updateIssueBillingPreview();
   };
 });
 document.querySelectorAll('#issue-pay-method-chips .chip').forEach((c) => {
@@ -1021,13 +2022,28 @@ document.querySelectorAll('#issue-pay-method-chips .chip').forEach((c) => {
 $('issue-form').onsubmit = (e) => { e.preventDefault(); issueToken(false); };
 $('issue-and-print-btn').onclick = () => issueToken(true);
 $('export-csv-btn').onclick = exportPaymentsCsv;
+$('print-report-btn').onclick = printFinancialReport;
+
+// Cashbook forms
+$('expense-form').onsubmit = addExpense;
+$('closing-form').onsubmit = saveDailyClosing;
+$('cls-date').onchange = renderClosingPreview;
+$('cls-opening').oninput = renderClosingPreview;
+$('cls-actual').oninput = renderClosingPreview;
 
 // Payment modal
-$('modal-status-select').onchange = (e) => {
-  $('modal-method-group').classList.toggle('hidden', e.target.value !== 'PAID');
+$('modal-orig-fee-input').oninput = syncPaymentModalFields;
+$('modal-discount-input').oninput = syncPaymentModalFields;
+$('modal-status-select').onchange = syncPaymentModalFields;
+$('modal-collect-full-btn').onclick = () => {
+  if (state.editingPaymentTokenId) collectFullDue(state.editingPaymentTokenId);
 };
 $('modal-cancel-btn').onclick = () => $('payment-modal').classList.add('hidden');
 $('modal-save-btn').onclick = savePaymentModal;
+
+// Desk edit modal
+$('dm-cancel-btn').onclick = () => $('desk-modal').classList.add('hidden');
+$('dm-save-btn').onclick = saveDeskModal;
 
 // Settings
 $('cfg-voice-speed').oninput = (e) => { $('cfg-speed-label').textContent = `${e.target.value}x`; };
@@ -1064,7 +2080,7 @@ $('reset-counter-only-btn').onclick = async () => {
   }
 };
 $('reset-all-btn').onclick = async () => {
-  if (!confirm('Delete ALL today\'s tokens & reset counter to #1?')) return;
+  if (!confirm('Delete ALL today\'s tokens & reset counter to #1? (Expenses & daily closings will remain saved.)')) return;
   try {
     const refs = clinicRefs();
     const snap = await getDocs(refs.tokensCol);
@@ -1089,11 +2105,13 @@ $('add-desk-form').onsubmit = async (e) => {
   if (!name) return;
   const id = genId();
   const feeRaw = $('new-desk-fee').value.trim();
+  const commRaw = $('new-desk-commission').value.trim();
   const data = {
     deskId: id,
     name,
     urduName: $('new-desk-urdu').value.trim().slice(0, 80),
     category: $('new-desk-cat').value,
+    commissionPercent: commRaw !== '' ? clampInt(commRaw, 0, 100) : 0,
     updatedAt: serverTimestamp(),
   };
   if (feeRaw !== '') data.defaultFee = Math.max(0, Math.round(Number(feeRaw)));

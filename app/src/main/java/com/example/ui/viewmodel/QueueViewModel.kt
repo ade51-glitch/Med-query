@@ -8,13 +8,19 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.audio.AnnouncementEngine
 import com.example.data.local.AppDatabase
+import com.example.data.model.AccountingCalculator
 import com.example.data.model.CallAnnouncementEvent
 import com.example.data.model.ClinicSettings
 import com.example.data.model.ControllerTab
+import com.example.data.model.DailyClosingRecord
 import com.example.data.model.DeskRoom
 import com.example.data.model.DisplayMode
+import com.example.data.model.ExpenseCategory
+import com.example.data.model.ExpenseItem
+import com.example.data.model.IssueTokenRequest
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentStatus
+import com.example.data.model.PaymentUpdateRequest
 import com.example.data.model.ServiceCategory
 import com.example.data.model.TokenItem
 import com.example.data.model.TokenStatus
@@ -72,7 +78,9 @@ data class ClinicQueueUiState(
     val syncError: String? = null,
     val cloudOwnerUid: String = "",
     val lastSyncedAtMillis: Long? = null,
-    val isRefreshingCloud: Boolean = false
+    val isRefreshingCloud: Boolean = false,
+    val expenses: List<ExpenseItem> = emptyList(),
+    val closings: List<DailyClosingRecord> = emptyList()
 ) {
     val allTokens: List<TokenItem>
         get() = buildList {
@@ -82,23 +90,38 @@ data class ClinicQueueUiState(
             addAll(noShowTokens)
         }
     val totalCollectedPkr: Int
-        get() = allTokens.filter { it.paymentStatus == PaymentStatus.PAID }.sumOf { it.feeAmount }
+        get() = allTokens.sumOf { it.effectivePaidAmount }
+    val totalRefundsPkr: Int
+        get() = allTokens.sumOf { it.effectiveRefundAmount }
+    val totalNetCollectedPkr: Int
+        get() = (totalCollectedPkr - totalRefundsPkr).coerceAtLeast(0)
+    val totalDiscountsPkr: Int
+        get() = allTokens.sumOf { it.discountAmount.coerceAtLeast(0) }
     val totalPendingPkr: Int
-        get() = allTokens.filter { it.paymentStatus == PaymentStatus.PENDING }.sumOf { it.feeAmount }
+        get() = allTokens.sumOf { it.dueAmount }
+    val totalExpensesPkr: Int
+        get() = expenses.sumOf { it.amount.coerceAtLeast(0) }
     val paidCount: Int
         get() = allTokens.count { it.paymentStatus == PaymentStatus.PAID }
+    val partialCount: Int
+        get() = allTokens.count { it.paymentStatus == PaymentStatus.PARTIAL }
     val pendingCount: Int
         get() = allTokens.count { it.paymentStatus == PaymentStatus.PENDING }
+    val refundedCount: Int
+        get() = allTokens.count { it.paymentStatus == PaymentStatus.REFUNDED }
     val freeCount: Int
         get() = allTokens.count { it.paymentStatus == PaymentStatus.FREE }
     val cashTotalPkr: Int
-        get() = allTokens.filter { it.paymentStatus == PaymentStatus.PAID && it.paymentMethod == PaymentMethod.CASH }.sumOf { it.feeAmount }
+        get() = allTokens.filter { it.paymentMethod == PaymentMethod.CASH || it.paymentMethod == PaymentMethod.NONE }
+            .sumOf { it.effectivePaidAmount }
     val easypaisaTotalPkr: Int
-        get() = allTokens.filter { it.paymentStatus == PaymentStatus.PAID && it.paymentMethod == PaymentMethod.EASYPAISA }.sumOf { it.feeAmount }
+        get() = allTokens.filter { it.paymentMethod == PaymentMethod.EASYPAISA }.sumOf { it.effectivePaidAmount }
     val jazzcashTotalPkr: Int
-        get() = allTokens.filter { it.paymentStatus == PaymentStatus.PAID && it.paymentMethod == PaymentMethod.JAZZCASH }.sumOf { it.feeAmount }
+        get() = allTokens.filter { it.paymentMethod == PaymentMethod.JAZZCASH }.sumOf { it.effectivePaidAmount }
     val cardTotalPkr: Int
-        get() = allTokens.filter { it.paymentStatus == PaymentStatus.PAID && it.paymentMethod == PaymentMethod.CARD }.sumOf { it.feeAmount }
+        get() = allTokens.filter { it.paymentMethod == PaymentMethod.CARD }.sumOf { it.effectivePaidAmount }
+    val pendingDueTokens: List<TokenItem>
+        get() = allTokens.filter { it.dueAmount > 0 }.sortedByDescending { it.issuedAtMillis }
     val nextWaitingToken: TokenItem? get() = waitingTokens.firstOrNull()
     val effectiveTvClinicName: String
         get() = remoteTvSnapshot?.clinicName ?: settings.clinicName
@@ -145,6 +168,8 @@ class QueueViewModel(
         val tokens: List<TokenItem>,
         val desks: List<DeskRoom>,
         val settings: ClinicSettings,
+        val expenses: List<ExpenseItem>,
+        val closings: List<DailyClosingRecord>,
         val seeded: Boolean
     )
 
@@ -163,6 +188,19 @@ class QueueViewModel(
         val message: String?
     )
 
+    private val accountingDataFlow = combine(
+        repository.expensesFlow.catch { err ->
+            if (err is CancellationException) throw err
+            localFlowError.value = err.message ?: "Expenses sync interrupted"
+            emit(emptyList())
+        },
+        repository.closingsFlow.catch { err ->
+            if (err is CancellationException) throw err
+            localFlowError.value = err.message ?: "Closings sync interrupted"
+            emit(emptyList())
+        }
+    ) { expenses, closings -> expenses to closings }
+
     private val coreDataFlow = combine(
         repository.tokensFlow.catch { err ->
             if (err is CancellationException) throw err
@@ -179,9 +217,10 @@ class QueueViewModel(
             localFlowError.value = err.message ?: "Settings sync interrupted"
             emit(ClinicSettings())
         },
+        accountingDataFlow,
         isSeeded
-    ) { tokens, desks, settings, seeded ->
-        CoreData(tokens, desks, settings, seeded)
+    ) { tokens, desks, settings, accounting, seeded ->
+        CoreData(tokens, desks, settings, accounting.first, accounting.second, seeded)
     }
 
     private data class SyncMetaState(
@@ -311,7 +350,9 @@ class QueueViewModel(
             syncError = syncMeta.error,
             cloudOwnerUid = cloudRepo?.ownerUid.orEmpty(),
             lastSyncedAtMillis = syncMeta.lastSyncedAt,
-            isRefreshingCloud = syncMeta.isRefreshing
+            isRefreshingCloud = syncMeta.isRefreshing,
+            expenses = core.expenses,
+            closings = core.closings
         )
     }.stateIn(
         scope = viewModelScope,
@@ -516,47 +557,115 @@ class QueueViewModel(
         }
     }
 
-    fun issueNewToken(
-        category: ServiceCategory,
-        desk: DeskRoom,
-        patientName: String = "",
-        feeAmount: Int = 0,
-        paymentStatus: PaymentStatus = PaymentStatus.PAID,
-        paymentMethod: PaymentMethod = PaymentMethod.CASH
-    ) {
+    fun issueNewToken(request: IssueTokenRequest) {
         runCloudAction {
             val created = repository.issueNewToken(
-                category = category,
-                desk = desk,
-                patientName = patientName,
-                feeAmount = feeAmount,
-                paymentStatus = paymentStatus,
-                paymentMethod = paymentMethod
+                category = request.category,
+                desk = request.desk,
+                patientName = request.patientName,
+                feeAmount = request.feeAmount,
+                paymentStatus = request.paymentStatus,
+                paymentMethod = request.paymentMethod,
+                originalFee = request.originalFee,
+                discountAmount = request.discountAmount,
+                discountReason = request.discountReason,
+                paidAmount = request.paidAmount
             )
             latestIssuedTokenId.value = created.id
             val payNote = when (created.paymentStatus) {
                 PaymentStatus.FREE -> "Free"
-                PaymentStatus.PENDING -> "Pending Rs ${created.feeAmount}"
-                PaymentStatus.PAID -> "Paid Rs ${created.feeAmount} (${created.paymentMethod.label})"
+                PaymentStatus.PENDING -> "Pending Rs ${created.dueAmount}"
+                PaymentStatus.PARTIAL -> "Partial Rs ${created.effectivePaidAmount} (Due Rs ${created.dueAmount})"
+                PaymentStatus.REFUNDED -> "Refunded Rs ${created.effectiveRefundAmount}"
+                PaymentStatus.PAID -> "Paid Rs ${created.effectivePaidAmount} (${created.paymentMethod.label})"
             }
             snackbarMessage.value = "Token #${created.tokenNumber} issued · $payNote"
         }
     }
 
-    fun updateTokenPayment(
-        tokenId: Long,
-        feeAmount: Int,
-        paymentStatus: PaymentStatus,
-        paymentMethod: PaymentMethod
-    ) {
+    fun updateTokenPayment(request: PaymentUpdateRequest) {
         runCloudAction {
-            repository.updateTokenPayment(tokenId, feeAmount, paymentStatus, paymentMethod)
-            snackbarMessage.value = when (paymentStatus) {
-                PaymentStatus.PAID -> "Payment marked Paid (Rs $feeAmount · ${paymentMethod.label})"
-                PaymentStatus.PENDING -> "Payment marked Pending (Rs $feeAmount)"
+            repository.updateTokenPayment(
+                tokenId = request.tokenId,
+                feeAmount = request.feeAmount,
+                paymentStatus = request.paymentStatus,
+                paymentMethod = request.paymentMethod,
+                originalFee = request.originalFee,
+                discountAmount = request.discountAmount,
+                discountReason = request.discountReason,
+                paidAmount = request.paidAmount,
+                refundAmount = request.refundAmount,
+                refundReason = request.refundReason
+            )
+            snackbarMessage.value = when (request.paymentStatus) {
+                PaymentStatus.PAID -> "Payment marked Paid (Rs ${request.feeAmount} · ${request.paymentMethod.label})"
+                PaymentStatus.PARTIAL -> "Partial payment saved (Paid Rs ${request.paidAmount.coerceAtLeast(0)} of Rs ${request.feeAmount})"
+                PaymentStatus.PENDING -> "Payment marked Pending (Rs ${request.feeAmount})"
+                PaymentStatus.REFUNDED -> "Refund recorded (Rs ${request.refundAmount.coerceAtLeast(0)})"
                 PaymentStatus.FREE -> "Marked Free / Complimentary"
             }
         }
+    }
+
+    fun addExpense(
+        title: String,
+        category: ExpenseCategory,
+        amount: Int,
+        paymentMethod: PaymentMethod,
+        notes: String
+    ) {
+        runCloudAction {
+            if (title.isBlank() || amount <= 0) {
+                snackbarMessage.value = "Enter expense title and amount > 0"
+                return@runCloudAction
+            }
+            repository.addExpense(title, category, amount, paymentMethod, notes)
+            snackbarMessage.value = "Expense added: Rs $amount (${category.label})"
+        }
+    }
+
+    fun deleteExpense(expenseId: Long) {
+        runCloudAction {
+            repository.deleteExpense(expenseId)
+            snackbarMessage.value = "Expense deleted"
+        }
+    }
+
+    fun saveDailyClosing(
+        dateKey: String,
+        openingCash: Int,
+        actualDrawerCash: Int,
+        notes: String
+    ) {
+        runCloudAction {
+            val snap = uiState.value
+            val record = AccountingCalculator.buildDailyClosingRecord(
+                dateKey = dateKey,
+                openingCash = openingCash,
+                actualDrawerCash = actualDrawerCash,
+                notes = notes,
+                tokens = snap.allTokens,
+                expenses = snap.expenses
+            )
+            repository.saveDailyClosing(record)
+            val diffLabel = when {
+                record.variance == 0 -> "Exact match"
+                record.variance > 0 -> "Excess +Rs ${record.variance}"
+                else -> "Short Rs ${record.variance}"
+            }
+            snackbarMessage.value = "Cashbook closed for $dateKey ($diffLabel)"
+        }
+    }
+
+    fun deleteClosing(closingId: String) {
+        runCloudAction {
+            repository.deleteClosing(closingId)
+            snackbarMessage.value = "Closing record removed"
+        }
+    }
+
+    fun showMessage(msg: String) {
+        snackbarMessage.value = msg
     }
 
     fun resetDailyCounter(clearExistingTokens: Boolean) {
@@ -579,9 +688,15 @@ class QueueViewModel(
         }
     }
 
-    fun addDesk(name: String, urduName: String, category: ServiceCategory) {
+    fun addDesk(
+        name: String,
+        urduName: String,
+        category: ServiceCategory,
+        defaultFee: Int? = null,
+        commissionPercent: Int? = null
+    ) {
         runCloudAction {
-            repository.addDesk(name, urduName, category)
+            repository.addDesk(name, urduName, category, defaultFee, commissionPercent)
             snackbarMessage.value = "Added room \"$name\""
         }
     }

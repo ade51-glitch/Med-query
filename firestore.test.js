@@ -472,4 +472,114 @@ test('clinic cloud sync settings, desks, and tokens enforce ownership and billin
   await assertSucceeds(alice.doc('clinics/alice/tokens/1700000000001').delete());
 });
 
+test('accounting rules validate discounts, partial payments, refunds, commissions, expenses, and closings', async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore(DB_ID);
+  const alice = testEnv.authenticatedContext('alice', { email: 'alice@test.com', email_verified: true }).firestore(DB_ID);
+  const bob = testEnv.authenticatedContext('bob', { email: 'bob@test.com', email_verified: true }).firestore(DB_ID);
+
+  // Desk with commissionPercent valid (0..100), >100 denied
+  await assertSucceeds(alice.doc('clinics/alice/desks/1').set({
+    deskId: 1,
+    name: 'Dr Ali',
+    urduName: 'ڈاکٹر علی',
+    category: 'Doctor',
+    defaultFee: 1000,
+    commissionPercent: 60,
+    updatedAt: pastTime(),
+  }));
+  await assertFails(alice.doc('clinics/alice/desks/2').set({
+    deskId: 2,
+    name: 'Invalid Share',
+    urduName: '',
+    category: 'Doctor',
+    commissionPercent: 120,
+    updatedAt: pastTime(),
+  }));
+
+  // Partial payment with discount + reason
+  await assertSucceeds(alice.doc('clinics/alice/tokens/1700000000101').set({
+    tokenId: 1700000000101,
+    tokenNumber: 1,
+    patientName: 'Sana',
+    category: 'Doctor',
+    deskId: 1,
+    deskName: 'Dr Ali',
+    urduDeskName: 'ڈاکٹر علی',
+    status: 'WAITING',
+    originalFee: 1000,
+    discountAmount: 200,
+    discountReason: 'Follow-up patient',
+    feeAmount: 800,
+    paidAmount: 500,
+    refundAmount: 0,
+    refundReason: '',
+    paymentStatus: 'PARTIAL',
+    paymentMethod: 'CASH',
+    issuedAtMillis: Date.now() - 1000,
+    createdAt: pastTime(),
+    updatedAt: pastTime(),
+  }));
+
+  // Refund transition allowed
+  await assertSucceeds(alice.doc('clinics/alice/tokens/1700000000101').update({
+    paymentStatus: 'REFUNDED',
+    paidAmount: 0,
+    refundAmount: 500,
+    refundReason: 'Doctor unavailable',
+    refundedAtMillis: Date.now() - 500,
+    updatedAt: pastTime(),
+  }));
+
+  // Expense valid & cross-user denied
+  const validExpense = {
+    expenseId: 1700000000201,
+    title: 'Clinic Rent',
+    category: 'RENT',
+    amount: 25000,
+    paymentMethod: 'CASH',
+    notes: 'December rent',
+    spentAtMillis: Date.now() - 1000,
+    createdAt: pastTime(),
+    updatedAt: pastTime(),
+  };
+  await assertSucceeds(alice.doc('clinics/alice/expenses/1700000000201').set(validExpense));
+  await assertFails(bob.doc('clinics/alice/expenses/1700000000201').get());
+  await assertFails(unauth.collection('clinics/alice/expenses').get());
+  await assertFails(alice.doc('clinics/alice/expenses/1700000000202').set({
+    ...validExpense,
+    expenseId: 1700000000202,
+    amount: 0,
+  }));
+
+  // Daily closing valid date key, invalid key denied, cross-user denied
+  const closing = {
+    closingId: '2026-12-19',
+    dateKey: '2026-12-19',
+    openingCash: 5000,
+    grossCollected: 12000,
+    cashCollected: 8000,
+    easypaisaCollected: 3000,
+    jazzcashCollected: 1000,
+    cardCollected: 0,
+    totalDiscounts: 500,
+    totalRefunds: 500,
+    totalExpenses: 2500,
+    cashExpenses: 2500,
+    pendingDues: 800,
+    expectedDrawerCash: 10000,
+    actualDrawerCash: 9900,
+    variance: -100,
+    tokenCount: 15,
+    notes: '100 short for tea/change',
+    closedAtMillis: Date.now() - 1000,
+    createdAt: pastTime(),
+    updatedAt: pastTime(),
+  };
+  await assertSucceeds(alice.doc('clinics/alice/closings/2026-12-19').set(closing));
+  await assertFails(alice.doc('clinics/alice/closings/not-a-date').set({ ...closing, closingId: 'not-a-date', dateKey: 'not-a-date' }));
+  await assertFails(bob.doc('clinics/alice/closings/2026-12-19').get());
+  await assertFails(unauth.doc('clinics/alice/closings/2026-12-19').get());
+});
+
+
 

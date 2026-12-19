@@ -246,6 +246,7 @@
         "urduName": { "type": "string" },
         "category": { "type": "string", "enum": ["DOCTOR", "LAB", "PHARMACY", "Doctor", "Lab", "Pharmacy"] },
         "defaultFee": { "type": "integer", "description": "Optional per-room fee override in PKR." },
+        "commissionPercent": { "type": "integer", "description": "Optional doctor/room commission share percentage (0-100)." },
         "updatedAt": { "type": "timestamp" }
       },
       "required": ["deskId", "name", "urduName", "category", "updatedAt"]
@@ -263,8 +264,15 @@
         "deskName": { "type": "string" },
         "urduDeskName": { "type": "string" },
         "status": { "type": "string", "enum": ["WAITING", "SERVING", "DONE", "NO_SHOW"] },
-        "feeAmount": { "type": "integer", "description": "Token fee in PKR." },
-        "paymentStatus": { "type": "string", "enum": ["PAID", "PENDING", "FREE"] },
+        "feeAmount": { "type": "integer", "description": "Net payable token fee in PKR after discount." },
+        "originalFee": { "type": "integer", "description": "Original fee before discount in PKR." },
+        "discountAmount": { "type": "integer", "description": "Discount amount applied in PKR." },
+        "discountReason": { "type": "string", "description": "Reason for fee discount." },
+        "paidAmount": { "type": "integer", "description": "Amount actually paid so far in PKR." },
+        "refundAmount": { "type": "integer", "description": "Amount refunded in PKR." },
+        "refundReason": { "type": "string", "description": "Reason for refund." },
+        "refundedAtMillis": { "type": "integer", "description": "Epoch milliseconds when refunded." },
+        "paymentStatus": { "type": "string", "enum": ["PAID", "PARTIAL", "PENDING", "FREE", "REFUNDED"] },
         "paymentMethod": { "type": "string", "enum": ["CASH", "EASYPAISA", "JAZZCASH", "CARD", "NONE"] },
         "issuedAtMillis": { "type": "integer" },
         "calledAtMillis": { "type": "integer" },
@@ -287,6 +295,62 @@
         "issuedAtMillis",
         "createdAt",
         "updatedAt"
+      ]
+    },
+    "ClinicExpense": {
+      "title": "ClinicExpense",
+      "description": "Cloud-synced clinic cashbook expense entry (rent, bills, staff advance, supplies).",
+      "type": "object",
+      "properties": {
+        "expenseId": { "type": "integer" },
+        "title": { "type": "string" },
+        "category": { "type": "string", "enum": ["RENT", "UTILITIES", "STAFF", "SUPPLIES", "OTHER"] },
+        "amount": { "type": "integer" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "EASYPAISA", "JAZZCASH", "CARD"] },
+        "notes": { "type": "string" },
+        "spentAtMillis": { "type": "integer" },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": [
+        "expenseId", "title", "category", "amount",
+        "paymentMethod", "notes", "spentAtMillis",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "ClinicClosing": {
+      "title": "ClinicClosing",
+      "description": "End-of-day cashbook closing and reconciliation snapshot keyed by YYYY-MM-DD.",
+      "type": "object",
+      "properties": {
+        "closingId": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "openingCash": { "type": "integer" },
+        "grossCollected": { "type": "integer" },
+        "cashCollected": { "type": "integer" },
+        "easypaisaCollected": { "type": "integer" },
+        "jazzcashCollected": { "type": "integer" },
+        "cardCollected": { "type": "integer" },
+        "totalDiscounts": { "type": "integer" },
+        "totalRefunds": { "type": "integer" },
+        "totalExpenses": { "type": "integer" },
+        "cashExpenses": { "type": "integer" },
+        "pendingDues": { "type": "integer" },
+        "expectedDrawerCash": { "type": "integer" },
+        "actualDrawerCash": { "type": "integer" },
+        "variance": { "type": "integer" },
+        "tokenCount": { "type": "integer" },
+        "notes": { "type": "string" },
+        "closedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": [
+        "closingId", "dateKey", "openingCash", "grossCollected",
+        "cashCollected", "easypaisaCollected", "jazzcashCollected", "cardCollected",
+        "totalDiscounts", "totalRefunds", "totalExpenses", "cashExpenses",
+        "pendingDues", "expectedDrawerCash", "actualDrawerCash", "variance",
+        "tokenCount", "notes", "closedAtMillis", "createdAt", "updatedAt"
       ]
     }
   },
@@ -325,6 +389,14 @@
     "/clinics/{ownerUid}/tokens/{tokenId}": {
       "schema": { "$ref": "#/entities/ClinicToken" },
       "description": "Owner-scoped live queue tokens and payment records synced across phone and laptop dashboard."
+    },
+    "/clinics/{ownerUid}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ClinicExpense" },
+      "description": "Owner-scoped clinic expenses for cashbook and net profit reporting."
+    },
+    "/clinics/{ownerUid}/closings/{closingId}": {
+      "schema": { "$ref": "#/entities/ClinicClosing" },
+      "description": "Owner-scoped end-of-day cash reconciliation snapshots."
     }
   }
 }

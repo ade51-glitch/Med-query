@@ -114,7 +114,7 @@ fun MoreTabScreen(
     onUpdateClinicName: (String) -> Unit,
     onUpdateDefaultFees: (Int, Int, Int) -> Unit = { _, _, _ -> },
     onSetActiveDesk: (Long) -> Unit,
-    onAddDesk: (String, String, ServiceCategory) -> Unit,
+    onAddDesk: (String, String, ServiceCategory, Int?, Int?) -> Unit,
     onUpdateDesk: (DeskRoom) -> Unit,
     onDeleteDesk: (Long) -> Unit,
     onUpdateVoiceLanguage: (VoiceLanguage) -> Unit,
@@ -850,6 +850,18 @@ fun MoreTabScreen(
                                                 color = SlateMuted
                                             )
                                         }
+                                        val metaBits = buildList {
+                                            desk.defaultFee?.let { add("Fee: Rs $it") }
+                                            desk.commissionPercent?.let { add("Doctor Share: $it%") }
+                                        }
+                                        if (metaBits.isNotEmpty()) {
+                                            Text(
+                                                text = metaBits.joinToString(" · "),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = RoyalBlue,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
                                         CategoryBadge(category = desk.category)
                                     }
 
@@ -1096,9 +1108,11 @@ fun MoreTabScreen(
             initialName = "",
             initialUrduName = "",
             initialCategory = ServiceCategory.DOCTOR,
+            initialDefaultFee = null,
+            initialCommissionPercent = null,
             onDismiss = { showAddDeskDialog = false },
-            onSave = { name, urduName, cat ->
-                onAddDesk(name, urduName, cat)
+            onSave = { name, urduName, cat, feeOverride, commission ->
+                onAddDesk(name, urduName, cat, feeOverride, commission)
                 showAddDeskDialog = false
             }
         )
@@ -1110,9 +1124,19 @@ fun MoreTabScreen(
             initialName = target.name,
             initialUrduName = target.urduName,
             initialCategory = target.category,
+            initialDefaultFee = target.defaultFee,
+            initialCommissionPercent = target.commissionPercent,
             onDismiss = { editingDesk = null },
-            onSave = { name, urduName, cat ->
-                onUpdateDesk(target.copy(name = name, urduName = urduName, category = cat))
+            onSave = { name, urduName, cat, feeOverride, commission ->
+                onUpdateDesk(
+                    target.copy(
+                        name = name,
+                        urduName = urduName,
+                        category = cat,
+                        defaultFee = feeOverride,
+                        commissionPercent = commission
+                    )
+                )
                 editingDesk = null
             }
         )
@@ -1160,12 +1184,16 @@ private fun DeskEditorDialog(
     initialName: String,
     initialUrduName: String,
     initialCategory: ServiceCategory,
+    initialDefaultFee: Int?,
+    initialCommissionPercent: Int?,
     onDismiss: () -> Unit,
-    onSave: (String, String, ServiceCategory) -> Unit
+    onSave: (String, String, ServiceCategory, Int?, Int?) -> Unit
 ) {
     var name by remember { mutableStateOf(initialName) }
     var urduName by remember { mutableStateOf(initialUrduName) }
     var category by remember { mutableStateOf(initialCategory) }
+    var feeText by remember { mutableStateOf(initialDefaultFee?.toString().orEmpty()) }
+    var commissionText by remember { mutableStateOf(initialCommissionPercent?.toString().orEmpty()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1188,6 +1216,26 @@ private fun DeskEditorDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = feeText,
+                        onValueChange = { feeText = it.filter { ch -> ch.isDigit() }.take(7) },
+                        label = { Text("Fee (Rs)") },
+                        placeholder = { Text("Default") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = commissionText,
+                        onValueChange = { commissionText = it.filter { ch -> ch.isDigit() }.take(3) },
+                        label = { Text("Share %") },
+                        placeholder = { Text("0-100") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ServiceCategory.entries.forEach { cat ->
                         FilterChip(
                             selected = category == cat,
@@ -1204,7 +1252,11 @@ private fun DeskEditorDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(name, urduName, category) },
+                onClick = {
+                    val feeVal = feeText.toIntOrNull()?.coerceIn(0, 1_000_000)
+                    val commVal = commissionText.toIntOrNull()?.coerceIn(0, 100)
+                    onSave(name, urduName, category, feeVal, commVal)
+                },
                 enabled = name.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue)
             ) {

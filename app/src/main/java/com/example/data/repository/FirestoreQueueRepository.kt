@@ -4,10 +4,14 @@ import android.content.Context
 import com.example.R
 import com.example.data.model.CallAnnouncementEvent
 import com.example.data.model.ClinicSettings
+import com.example.data.model.DailyClosingRecord
 import com.example.data.model.DeskRoom
+import com.example.data.model.ExpenseCategory
+import com.example.data.model.ExpenseItem
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentStatus
 import com.example.data.model.ServiceCategory
+import com.example.data.model.TokenBillingMath
 import com.example.data.model.TokenItem
 import com.example.data.model.TokenStatus
 import com.example.data.model.VoiceLanguage
@@ -50,6 +54,8 @@ class FirestoreQueueRepository(
     private val settingsDoc = clinicRoot.collection("meta").document("settings")
     private val desksCol = clinicRoot.collection("desks")
     private val tokensCol = clinicRoot.collection("tokens")
+    private val expensesCol = clinicRoot.collection("expenses")
+    private val closingsCol = clinicRoot.collection("closings")
 
     private val _announcements = MutableSharedFlow<CallAnnouncementEvent>(extraBufferCapacity = 16)
     override val announcements: SharedFlow<CallAnnouncementEvent> = _announcements.asSharedFlow()
@@ -73,6 +79,12 @@ class FirestoreQueueRepository(
 
     @Volatile
     private var latestTokens: List<TokenItem> = emptyList()
+
+    @Volatile
+    private var latestExpenses: List<ExpenseItem> = emptyList()
+
+    @Volatile
+    private var latestClosings: List<DailyClosingRecord> = emptyList()
 
     @Volatile
     private var lastObservedServingKey: String? = null
@@ -162,8 +174,48 @@ class FirestoreQueueRepository(
         }
     }
 
+    override val expensesFlow: Flow<List<ExpenseItem>> = listenerEpoch.flatMapLatest {
+        callbackFlow {
+            val reg = expensesCol.addSnapshotListener(MetadataChanges.EXCLUDE) { snap, err ->
+                if (err != null) {
+                    markSyncFailure(err, OperationType.LIST, "clinics/$ownerUid/expenses")
+                    trySend(latestExpenses)
+                    return@addSnapshotListener
+                }
+                val parsed = snap?.documents
+                    ?.mapNotNull { it.toExpenseItem() }
+                    ?.sortedByDescending { it.spentAtMillis }
+                    ?: emptyList()
+                latestExpenses = parsed
+                markSyncSuccess()
+                trySend(parsed)
+            }
+            awaitClose { reg.remove() }
+        }
+    }
+
+    override val closingsFlow: Flow<List<DailyClosingRecord>> = listenerEpoch.flatMapLatest {
+        callbackFlow {
+            val reg = closingsCol.addSnapshotListener(MetadataChanges.EXCLUDE) { snap, err ->
+                if (err != null) {
+                    markSyncFailure(err, OperationType.LIST, "clinics/$ownerUid/closings")
+                    trySend(latestClosings)
+                    return@addSnapshotListener
+                }
+                val parsed = snap?.documents
+                    ?.mapNotNull { it.toDailyClosingRecord() }
+                    ?.sortedByDescending { it.dateKey }
+                    ?: emptyList()
+                latestClosings = parsed
+                markSyncSuccess()
+                trySend(parsed)
+            }
+            awaitClose { reg.remove() }
+        }
+    }
+
     /**
-     * Forces a fresh server read across settings, desks, and tokens, and re-attaches live listeners.
+     * Forces a fresh server read across settings, desks, tokens, expenses, and closings, and re-attaches live listeners.
      */
     suspend fun forceRefreshFromServer(initialClinicName: String = latestSettings.clinicName): Int {
         requireUserId()
@@ -181,6 +233,14 @@ class FirestoreQueueRepository(
             latestTokens = tSnap.documents
                 .mapNotNull { it.toTokenItem() }
                 .sortedWith(compareBy<TokenItem> { it.tokenNumber }.thenBy { it.id })
+            val eSnap = expensesCol.get(Source.SERVER).await()
+            latestExpenses = eSnap.documents
+                .mapNotNull { it.toExpenseItem() }
+                .sortedByDescending { it.spentAtMillis }
+            val cSnap = closingsCol.get(Source.SERVER).await()
+            latestClosings = cSnap.documents
+                .mapNotNull { it.toDailyClosingRecord() }
+                .sortedByDescending { it.dateKey }
             markSyncSuccess()
             listenerEpoch.value = listenerEpoch.value + 1
             latestTokens.size
@@ -517,16 +577,25 @@ class FirestoreQueueRepository(
         patientName: String,
         feeAmount: Int,
         paymentStatus: PaymentStatus,
-        paymentMethod: PaymentMethod
+        paymentMethod: PaymentMethod,
+        originalFee: Int,
+        discountAmount: Int,
+        discountReason: String,
+        paidAmount: Int
     ): TokenItem {
         requireUserId()
-        val safeName = patientName.trim().take(100)
-        val safeFee = if (paymentStatus == PaymentStatus.FREE) 0 else feeAmount.coerceIn(0, 1_000_000)
-        val safeMethod = when (paymentStatus) {
-            PaymentStatus.FREE, PaymentStatus.PENDING -> PaymentMethod.NONE
-            PaymentStatus.PAID -> if (paymentMethod == PaymentMethod.NONE) PaymentMethod.CASH else paymentMethod
-        }
         val now = System.currentTimeMillis()
+        val safeName = patientName.trim().take(100)
+        val bill = TokenBillingMath.normalize(
+            feeAmount = feeAmount,
+            paymentStatus = paymentStatus,
+            paymentMethod = paymentMethod,
+            originalFee = originalFee,
+            discountAmount = discountAmount,
+            discountReason = discountReason,
+            paidAmount = paidAmount,
+            nowMillis = now
+        )
         val newId = generateNumericId()
 
         return runWriteOrThrow(OperationType.CREATE, "clinics/$ownerUid/tokens/$newId") {
@@ -542,9 +611,16 @@ class FirestoreQueueRepository(
                     deskName = desk.name.take(80),
                     urduDeskName = desk.urduName.take(80),
                     status = TokenStatus.WAITING,
-                    feeAmount = safeFee,
-                    paymentStatus = paymentStatus,
-                    paymentMethod = safeMethod,
+                    feeAmount = bill.feeAmount,
+                    originalFee = bill.originalFee,
+                    discountAmount = bill.discountAmount,
+                    discountReason = bill.discountReason,
+                    paidAmount = bill.paidAmount,
+                    refundAmount = bill.refundAmount,
+                    refundReason = bill.refundReason,
+                    refundedAtMillis = bill.refundedAtMillis,
+                    paymentStatus = bill.paymentStatus,
+                    paymentMethod = bill.paymentMethod,
                     issuedAtMillis = now
                 )
                 tx.set(tokensCol.document(newId.toString()), token.toCreateFirestoreMap())
@@ -571,23 +647,139 @@ class FirestoreQueueRepository(
         tokenId: Long,
         feeAmount: Int,
         paymentStatus: PaymentStatus,
-        paymentMethod: PaymentMethod
+        paymentMethod: PaymentMethod,
+        originalFee: Int,
+        discountAmount: Int,
+        discountReason: String,
+        paidAmount: Int,
+        refundAmount: Int,
+        refundReason: String
     ) {
         requireUserId()
-        val safeFee = if (paymentStatus == PaymentStatus.FREE) 0 else feeAmount.coerceIn(0, 1_000_000)
-        val safeMethod = when (paymentStatus) {
-            PaymentStatus.FREE, PaymentStatus.PENDING -> PaymentMethod.NONE
-            PaymentStatus.PAID -> if (paymentMethod == PaymentMethod.NONE) PaymentMethod.CASH else paymentMethod
-        }
+        val existingRefundedAt = latestTokens.firstOrNull { it.id == tokenId }?.refundedAtMillis
+        val bill = TokenBillingMath.normalize(
+            feeAmount = feeAmount,
+            paymentStatus = paymentStatus,
+            paymentMethod = paymentMethod,
+            originalFee = originalFee,
+            discountAmount = discountAmount,
+            discountReason = discountReason,
+            paidAmount = paidAmount,
+            refundAmount = refundAmount,
+            refundReason = refundReason,
+            existingRefundedAtMillis = existingRefundedAt
+        )
         runWriteOrThrow(OperationType.UPDATE, "clinics/$ownerUid/tokens/$tokenId") {
-            tokensCol.document(tokenId.toString()).update(
+            val payload = mutableMapOf<String, Any>(
+                "feeAmount" to bill.feeAmount.toLong(),
+                "originalFee" to bill.originalFee.toLong(),
+                "discountAmount" to bill.discountAmount.toLong(),
+                "discountReason" to bill.discountReason,
+                "paidAmount" to bill.paidAmount.toLong(),
+                "refundAmount" to bill.refundAmount.toLong(),
+                "refundReason" to bill.refundReason,
+                "paymentStatus" to bill.paymentStatus.name,
+                "paymentMethod" to bill.paymentMethod.name,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (bill.refundedAtMillis != null) {
+                payload["refundedAtMillis"] = bill.refundedAtMillis
+            } else {
+                payload["refundedAtMillis"] = FieldValue.delete()
+            }
+            tokensCol.document(tokenId.toString()).update(payload).await()
+        }
+    }
+
+    override suspend fun addExpense(
+        title: String,
+        category: ExpenseCategory,
+        amount: Int,
+        paymentMethod: PaymentMethod,
+        notes: String,
+        spentAtMillis: Long
+    ): ExpenseItem {
+        requireUserId()
+        val trimmedTitle = title.trim().take(100)
+        require(trimmedTitle.isNotEmpty()) { "Expense title is required." }
+        val safeAmount = amount.coerceIn(1, 10_000_000)
+        val safeMethod = if (paymentMethod == PaymentMethod.NONE) PaymentMethod.CASH else paymentMethod
+        val safeNotes = notes.trim().take(200)
+        val newId = generateNumericId()
+        val item = ExpenseItem(
+            id = newId,
+            title = trimmedTitle,
+            category = category,
+            amount = safeAmount,
+            paymentMethod = safeMethod,
+            notes = safeNotes,
+            spentAtMillis = spentAtMillis.coerceAtLeast(0L)
+        )
+        return runWriteOrThrow(OperationType.CREATE, "clinics/$ownerUid/expenses/$newId") {
+            expensesCol.document(newId.toString()).set(
                 mapOf(
-                    "feeAmount" to safeFee.toLong(),
-                    "paymentStatus" to paymentStatus.name,
-                    "paymentMethod" to safeMethod.name,
+                    "expenseId" to newId,
+                    "title" to item.title,
+                    "category" to item.category.name,
+                    "amount" to item.amount.toLong(),
+                    "paymentMethod" to item.paymentMethod.name,
+                    "notes" to item.notes,
+                    "spentAtMillis" to item.spentAtMillis,
+                    "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            item
+        }
+    }
+
+    override suspend fun deleteExpense(expenseId: Long) {
+        requireUserId()
+        runWriteOrThrow(OperationType.DELETE, "clinics/$ownerUid/expenses/$expenseId") {
+            expensesCol.document(expenseId.toString()).delete().await()
+        }
+    }
+
+    override suspend fun saveDailyClosing(closing: DailyClosingRecord) {
+        requireUserId()
+        val docRef = closingsCol.document(closing.dateKey)
+        runWriteOrThrow(OperationType.WRITE, "clinics/$ownerUid/closings/${closing.dateKey}") {
+            val snap = docRef.get().await()
+            val common = mapOf(
+                "closingId" to closing.dateKey,
+                "dateKey" to closing.dateKey,
+                "openingCash" to closing.openingCash.coerceIn(0, 100_000_000).toLong(),
+                "grossCollected" to closing.grossCollected.coerceIn(0, 100_000_000).toLong(),
+                "cashCollected" to closing.cashCollected.coerceIn(0, 100_000_000).toLong(),
+                "easypaisaCollected" to closing.easypaisaCollected.coerceIn(0, 100_000_000).toLong(),
+                "jazzcashCollected" to closing.jazzcashCollected.coerceIn(0, 100_000_000).toLong(),
+                "cardCollected" to closing.cardCollected.coerceIn(0, 100_000_000).toLong(),
+                "totalDiscounts" to closing.totalDiscounts.coerceIn(0, 100_000_000).toLong(),
+                "totalRefunds" to closing.totalRefunds.coerceIn(0, 100_000_000).toLong(),
+                "totalExpenses" to closing.totalExpenses.coerceIn(0, 100_000_000).toLong(),
+                "cashExpenses" to closing.cashExpenses.coerceIn(0, 100_000_000).toLong(),
+                "pendingDues" to closing.pendingDues.coerceIn(0, 100_000_000).toLong(),
+                "expectedDrawerCash" to closing.expectedDrawerCash.coerceIn(-100_000_000, 100_000_000).toLong(),
+                "actualDrawerCash" to closing.actualDrawerCash.coerceIn(0, 100_000_000).toLong(),
+                "variance" to closing.variance.coerceIn(-100_000_000, 100_000_000).toLong(),
+                "tokenCount" to closing.tokenCount.coerceIn(0, 1_000_000).toLong(),
+                "notes" to closing.notes.trim().take(300),
+                "closedAtMillis" to closing.closedAtMillis.coerceAtLeast(0L),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (snap.exists()) {
+                // Preserve immutable createdAt field on update per firestore.rules
+                docRef.update(common).await()
+            } else {
+                docRef.set(common + ("createdAt" to FieldValue.serverTimestamp())).await()
+            }
+        }
+    }
+
+    override suspend fun deleteClosing(closingId: String) {
+        requireUserId()
+        runWriteOrThrow(OperationType.DELETE, "clinics/$ownerUid/closings/$closingId") {
+            closingsCol.document(closingId).delete().await()
         }
     }
 
@@ -619,7 +811,8 @@ class FirestoreQueueRepository(
         name: String,
         urduName: String,
         category: ServiceCategory,
-        defaultFee: Int?
+        defaultFee: Int?,
+        commissionPercent: Int?
     ) {
         requireUserId()
         val trimmed = name.trim().take(80)
@@ -630,7 +823,8 @@ class FirestoreQueueRepository(
             name = trimmed,
             urduName = urduName.trim().take(80),
             category = category,
-            defaultFee = defaultFee?.coerceIn(0, 1_000_000)
+            defaultFee = defaultFee?.coerceIn(0, 1_000_000),
+            commissionPercent = commissionPercent?.coerceIn(0, 100)
         )
         runWriteOrThrow(OperationType.CREATE, "clinics/$ownerUid/desks/$id") {
             desksCol.document(id.toString()).set(desk.toFirestoreMap()).await()
@@ -653,6 +847,11 @@ class FirestoreQueueRepository(
                 payload["defaultFee"] = desk.defaultFee.coerceIn(0, 1_000_000).toLong()
             } else {
                 payload["defaultFee"] = FieldValue.delete()
+            }
+            if (desk.commissionPercent != null) {
+                payload["commissionPercent"] = desk.commissionPercent.coerceIn(0, 100).toLong()
+            } else {
+                payload["commissionPercent"] = FieldValue.delete()
             }
             desksCol.document(desk.id.toString()).update(payload).await()
         }
@@ -870,6 +1069,7 @@ class FirestoreQueueRepository(
         put("urduName", urduName.trim().take(80))
         put("category", category.displayName)
         defaultFee?.let { put("defaultFee", it.coerceIn(0, 1_000_000).toLong()) }
+        commissionPercent?.let { put("commissionPercent", it.coerceIn(0, 100).toLong()) }
         put("updatedAt", FieldValue.serverTimestamp())
     }
 
@@ -883,6 +1083,13 @@ class FirestoreQueueRepository(
         put("urduDeskName", urduDeskName.trim().take(80))
         put("status", status.name)
         put("feeAmount", feeAmount.coerceIn(0, 1_000_000).toLong())
+        put("originalFee", effectiveOriginalFee.coerceIn(0, 1_000_000).toLong())
+        put("discountAmount", discountAmount.coerceIn(0, 1_000_000).toLong())
+        put("discountReason", discountReason.trim().take(120))
+        put("paidAmount", effectivePaidAmount.coerceIn(0, 1_000_000).toLong())
+        put("refundAmount", effectiveRefundAmount.coerceIn(0, 1_000_000).toLong())
+        put("refundReason", refundReason.trim().take(120))
+        refundedAtMillis?.let { put("refundedAtMillis", it.coerceAtLeast(0L)) }
         put("paymentStatus", paymentStatus.name)
         put("paymentMethod", paymentMethod.name)
         put("issuedAtMillis", issuedAtMillis.coerceAtLeast(0L))
@@ -918,7 +1125,8 @@ class FirestoreQueueRepository(
             name = (data["name"] as? String)?.ifBlank { "Room $deskId" } ?: "Room $deskId",
             urduName = data["urduName"] as? String ?: "",
             category = ServiceCategory.fromString(data["category"] as? String ?: "Doctor"),
-            defaultFee = (data["defaultFee"] as? Number)?.toInt()?.coerceAtLeast(0)
+            defaultFee = (data["defaultFee"] as? Number)?.toInt()?.coerceAtLeast(0),
+            commissionPercent = (data["commissionPercent"] as? Number)?.toInt()?.coerceIn(0, 100)
         )
     }
 
@@ -926,6 +1134,7 @@ class FirestoreQueueRepository(
         val data = data ?: return null
         val tokenId = (data["tokenId"] as? Number)?.toLong() ?: id.toLongOrNull() ?: return null
         val tokenNumber = (data["tokenNumber"] as? Number)?.toInt() ?: return null
+        val fee = (data["feeAmount"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0
         return TokenItem(
             id = tokenId,
             tokenNumber = tokenNumber,
@@ -937,12 +1146,59 @@ class FirestoreQueueRepository(
             status = (data["status"] as? String)?.let { raw ->
                 TokenStatus.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
             } ?: TokenStatus.WAITING,
-            feeAmount = (data["feeAmount"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
+            feeAmount = fee,
+            originalFee = (data["originalFee"] as? Number)?.toInt()?.coerceAtLeast(0) ?: fee,
+            discountAmount = (data["discountAmount"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
+            discountReason = data["discountReason"] as? String ?: "",
+            paidAmount = (data["paidAmount"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
+            refundAmount = (data["refundAmount"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
+            refundReason = data["refundReason"] as? String ?: "",
+            refundedAtMillis = (data["refundedAtMillis"] as? Number)?.toLong(),
             paymentStatus = PaymentStatus.fromString(data["paymentStatus"] as? String ?: "PAID"),
             paymentMethod = PaymentMethod.fromString(data["paymentMethod"] as? String ?: "CASH"),
             issuedAtMillis = (data["issuedAtMillis"] as? Number)?.toLong() ?: System.currentTimeMillis(),
             calledAtMillis = (data["calledAtMillis"] as? Number)?.toLong(),
             completedAtMillis = (data["completedAtMillis"] as? Number)?.toLong()
+        )
+    }
+
+    private fun DocumentSnapshot.toExpenseItem(): ExpenseItem? {
+        val data = data ?: return null
+        val expenseId = (data["expenseId"] as? Number)?.toLong() ?: id.toLongOrNull() ?: return null
+        val amount = (data["amount"] as? Number)?.toInt()?.coerceAtLeast(0) ?: return null
+        return ExpenseItem(
+            id = expenseId,
+            title = (data["title"] as? String)?.ifBlank { "Expense" } ?: "Expense",
+            category = ExpenseCategory.fromString(data["category"] as? String ?: "OTHER"),
+            amount = amount,
+            paymentMethod = PaymentMethod.fromString(data["paymentMethod"] as? String ?: "CASH"),
+            notes = data["notes"] as? String ?: "",
+            spentAtMillis = (data["spentAtMillis"] as? Number)?.toLong() ?: System.currentTimeMillis()
+        )
+    }
+
+    private fun DocumentSnapshot.toDailyClosingRecord(): DailyClosingRecord? {
+        val data = data ?: return null
+        val dateKey = (data["dateKey"] as? String)?.ifBlank { id } ?: id
+        return DailyClosingRecord(
+            dateKey = dateKey,
+            openingCash = (data["openingCash"] as? Number)?.toInt() ?: 0,
+            grossCollected = (data["grossCollected"] as? Number)?.toInt() ?: 0,
+            cashCollected = (data["cashCollected"] as? Number)?.toInt() ?: 0,
+            easypaisaCollected = (data["easypaisaCollected"] as? Number)?.toInt() ?: 0,
+            jazzcashCollected = (data["jazzcashCollected"] as? Number)?.toInt() ?: 0,
+            cardCollected = (data["cardCollected"] as? Number)?.toInt() ?: 0,
+            totalDiscounts = (data["totalDiscounts"] as? Number)?.toInt() ?: 0,
+            totalRefunds = (data["totalRefunds"] as? Number)?.toInt() ?: 0,
+            totalExpenses = (data["totalExpenses"] as? Number)?.toInt() ?: 0,
+            cashExpenses = (data["cashExpenses"] as? Number)?.toInt() ?: 0,
+            pendingDues = (data["pendingDues"] as? Number)?.toInt() ?: 0,
+            expectedDrawerCash = (data["expectedDrawerCash"] as? Number)?.toInt() ?: 0,
+            actualDrawerCash = (data["actualDrawerCash"] as? Number)?.toInt() ?: 0,
+            variance = (data["variance"] as? Number)?.toInt() ?: 0,
+            tokenCount = (data["tokenCount"] as? Number)?.toInt() ?: 0,
+            notes = data["notes"] as? String ?: "",
+            closedAtMillis = (data["closedAtMillis"] as? Number)?.toLong() ?: System.currentTimeMillis()
         )
     }
 }

@@ -61,7 +61,7 @@
       <nav class="nav-list" aria-label="Dashboard sections">
         <button class="nav-item active" data-tab="call">Call &amp; Queue</button>
         <button class="nav-item" data-tab="issue">Issue Token &amp; Bill</button>
-        <button class="nav-item" data-tab="payments">Payments &amp; Revenue</button>
+        <button class="nav-item" data-tab="payments">Payments &amp; Accounts</button>
         <button class="nav-item" data-tab="settings">Rooms &amp; Settings</button>
         <button class="nav-item" data-tab="tv">Live TV Display</button>
       </nav>
@@ -88,11 +88,11 @@
             <span id="stat-waiting" class="stat-value mono">0</span>
           </div>
           <div class="stat-pill emerald">
-            <span class="stat-label">Collected</span>
+            <span class="stat-label">Net Collected</span>
             <span id="stat-collected" class="stat-value mono">Rs 0</span>
           </div>
           <div class="stat-pill amber">
-            <span class="stat-label">Pending</span>
+            <span class="stat-label">Pending Dues</span>
             <span id="stat-pending" class="stat-value mono">Rs 0</span>
           </div>
         </div>
@@ -172,17 +172,38 @@
             <div class="billing-box">
               <div class="field-row">
                 <div class="field-group flex-1">
-                  <label for="issue-fee-input">Fee Amount (PKR)</label>
+                  <label for="issue-fee-input">Original Fee (PKR)</label>
                   <input id="issue-fee-input" type="number" min="0" max="1000000" value="500" class="field-input mono" />
                 </div>
-                <div class="field-group">
-                  <label>Payment Status</label>
-                  <div class="chip-row" id="issue-pay-status-chips">
-                    <button type="button" class="chip active emerald" data-pstatus="PAID">Paid</button>
-                    <button type="button" class="chip amber" data-pstatus="PENDING">Pending</button>
-                    <button type="button" class="chip" data-pstatus="FREE">Free</button>
-                  </div>
+                <div class="field-group flex-1">
+                  <label for="issue-discount-input">Discount (PKR)</label>
+                  <input id="issue-discount-input" type="number" min="0" max="1000000" value="0" placeholder="0" class="field-input mono" />
                 </div>
+              </div>
+
+              <div class="field-group hidden" id="issue-discount-reason-group">
+                <label for="issue-discount-reason">Discount Reason</label>
+                <input id="issue-discount-reason" type="text" maxlength="120" placeholder="e.g. Staff relative, welfare, follow-up" class="field-input" />
+              </div>
+
+              <div class="net-callout">
+                <span>Net Payable</span>
+                <strong id="issue-net-payable" class="mono">Rs 500</strong>
+              </div>
+
+              <div class="field-group">
+                <label>Payment Status</label>
+                <div class="chip-row" id="issue-pay-status-chips">
+                  <button type="button" class="chip active emerald" data-pstatus="PAID">Paid</button>
+                  <button type="button" class="chip amber" data-pstatus="PARTIAL">Partial</button>
+                  <button type="button" class="chip amber" data-pstatus="PENDING">Pending</button>
+                  <button type="button" class="chip" data-pstatus="FREE">Free</button>
+                </div>
+              </div>
+
+              <div class="field-group hidden" id="issue-partial-group">
+                <label for="issue-paid-now-input">Paid Now (PKR) <span id="issue-partial-due-hint" class="hint-inline mono"></span></label>
+                <input id="issue-paid-now-input" type="number" min="0" max="1000000" value="0" class="field-input mono" />
               </div>
 
               <div class="field-group" id="issue-method-group">
@@ -215,38 +236,84 @@
         </div>
       </section>
 
-      <!-- TAB: PAYMENTS & REVENUE -->
+      <!-- TAB: PAYMENTS & ACCOUNTS -->
       <section id="tab-payments" class="tab-panel hidden">
-        <div class="kpi-grid">
-          <div class="kpi-card emerald">
-            <div class="kpi-label">Total Collected</div>
-            <div id="rev-collected" class="kpi-val mono">Rs 0</div>
+        <!-- Period Filter & Export Toolbar -->
+        <div class="card toolbar-card">
+          <div class="range-bar" id="report-range-chips">
+            <button type="button" class="chip active" data-range="TODAY">Today</button>
+            <button type="button" class="chip" data-range="WEEK">7 Days</button>
+            <button type="button" class="chip" data-range="MONTH">Month</button>
+            <button type="button" class="chip" data-range="ALL">All</button>
+            <button type="button" class="chip" data-range="CUSTOM">Custom</button>
           </div>
-          <div class="kpi-card amber">
-            <div class="kpi-label">Pending Due</div>
-            <div id="rev-pending" class="kpi-val mono">Rs 0</div>
+          <div class="custom-range-row hidden" id="custom-range-row">
+            <label>From <input id="report-from-date" type="date" class="field-input mono" /></label>
+            <label>To <input id="report-to-date" type="date" class="field-input mono" /></label>
           </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Cash</div>
-            <div id="rev-cash" class="kpi-val mono">Rs 0</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Easypaisa / JazzCash / Card</div>
-            <div id="rev-digital" class="kpi-val mono">Rs 0</div>
+          <div class="row-actions">
+            <button id="print-report-btn" class="btn btn-dark" type="button">Print / PDF Report</button>
+            <button id="export-csv-btn" class="btn btn-outline" type="button">Export Excel CSV</button>
           </div>
         </div>
 
-        <div class="card">
+        <div class="kpi-grid-6">
+          <div class="kpi-card emerald">
+            <div class="kpi-label">Net Collected</div>
+            <div id="rev-collected" class="kpi-val mono">Rs 0</div>
+            <div id="rev-methods-sub" class="kpi-sub">Cash 0 · Digital 0</div>
+          </div>
+          <div class="kpi-card amber">
+            <div class="kpi-label">Pending Dues</div>
+            <div id="rev-pending" class="kpi-val mono">Rs 0</div>
+            <div id="rev-pending-sub" class="kpi-sub">0 tokens due</div>
+          </div>
+          <div class="kpi-card indigo">
+            <div class="kpi-label">Discounts</div>
+            <div id="rev-discounts" class="kpi-val mono">Rs 0</div>
+            <div class="kpi-sub">Fee concessions</div>
+          </div>
+          <div class="kpi-card crimson">
+            <div class="kpi-label">Refunds</div>
+            <div id="rev-refunds" class="kpi-val mono">Rs 0</div>
+            <div id="rev-refunds-sub" class="kpi-sub">0 refunded</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Expenses</div>
+            <div id="rev-expenses" class="kpi-val mono">Rs 0</div>
+            <div id="rev-expenses-sub" class="kpi-sub">0 cashbook items</div>
+          </div>
+          <div class="kpi-card emerald" id="kpi-profit-card">
+            <div class="kpi-label">Net Profit</div>
+            <div id="rev-profit" class="kpi-val mono">Rs 0</div>
+            <div class="kpi-sub">Collected − Expenses</div>
+          </div>
+        </div>
+
+        <!-- Sub-tabs -->
+        <div class="subtab-bar" role="tablist">
+          <button type="button" class="subtab-btn active" data-paysub="ledger">Ledger &amp; Dues (<span id="subtab-dues-count">0</span>)</button>
+          <button type="button" class="subtab-btn" data-paysub="cashbook">Expenses &amp; Cashbook</button>
+          <button type="button" class="subtab-btn" data-paysub="doctors">Doctor Commission Share</button>
+        </div>
+
+        <!-- SUB-TAB: LEDGER & DUES -->
+        <div id="paysub-ledger" class="card">
           <div class="card-head">
-            <h2>Payment Ledger</h2>
+            <div>
+              <h2>Payment Ledger &amp; Pending Dues</h2>
+              <div id="ledger-period-sub" class="page-sub">Today</div>
+            </div>
             <div class="row-actions">
               <select id="pay-filter-select" class="desk-select">
                 <option value="ALL">All Tokens</option>
-                <option value="PENDING">Pending Only</option>
+                <option value="DUES">Pending + Partial Dues</option>
                 <option value="PAID">Paid Only</option>
+                <option value="PARTIAL">Partial Only</option>
+                <option value="PENDING">Pending Only</option>
+                <option value="REFUNDED">Refunded Only</option>
                 <option value="FREE">Free Only</option>
               </select>
-              <button id="export-csv-btn" class="btn btn-outline" type="button">Export CSV</button>
             </div>
           </div>
           <div class="table-wrap">
@@ -256,13 +323,170 @@
                   <th>Token</th>
                   <th>Patient</th>
                   <th>Room</th>
-                  <th>Status</th>
-                  <th>Fee</th>
-                  <th>Payment</th>
+                  <th class="num">Fee / Disc</th>
+                  <th class="num">Paid / Due</th>
+                  <th>Status / Method</th>
                   <th>Action</th>
                 </tr>
               </thead>
               <tbody id="payments-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- SUB-TAB: EXPENSES & CASHBOOK -->
+        <div id="paysub-cashbook" class="hidden">
+          <div class="grid-2">
+            <!-- Add Expense -->
+            <form id="expense-form" class="card form-stack">
+              <h2>Add Expense</h2>
+              <div class="field-row">
+                <div class="field-group flex-1">
+                  <label for="exp-title">Title</label>
+                  <input id="exp-title" type="text" maxlength="100" required placeholder="e.g. Clinic Rent, Electricity Bill" class="field-input" />
+                </div>
+                <div class="field-group" style="width:140px">
+                  <label for="exp-amount">Amount (PKR)</label>
+                  <input id="exp-amount" type="number" min="1" max="10000000" required class="field-input mono" />
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field-group flex-1">
+                  <label for="exp-category">Category</label>
+                  <select id="exp-category" class="field-input">
+                    <option value="RENT">Rent</option>
+                    <option value="UTILITIES">Utilities / Bills</option>
+                    <option value="STAFF">Staff Advance</option>
+                    <option value="SUPPLIES">Supplies</option>
+                    <option value="OTHER">Other</option>
+                  </select>
+                </div>
+                <div class="field-group flex-1">
+                  <label for="exp-method">Paid Via</label>
+                  <select id="exp-method" class="field-input">
+                    <option value="CASH">Cash</option>
+                    <option value="EASYPAISA">Easypaisa</option>
+                    <option value="JAZZCASH">JazzCash</option>
+                    <option value="CARD">Card</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field-group">
+                <label for="exp-notes">Notes (Optional)</label>
+                <input id="exp-notes" type="text" maxlength="200" placeholder="Optional reference or receipt #" class="field-input" />
+              </div>
+              <button type="submit" class="btn btn-primary btn-lg">Record Expense</button>
+            </form>
+
+            <!-- Daily Closing Reconciliation -->
+            <form id="closing-form" class="card form-stack">
+              <h2>End-of-Day Closing (Cashbook)</h2>
+              <div class="field-row">
+                <div class="field-group flex-1">
+                  <label for="cls-date">Date</label>
+                  <input id="cls-date" type="date" required class="field-input mono" />
+                </div>
+                <div class="field-group flex-1">
+                  <label for="cls-opening">Opening Cash (PKR)</label>
+                  <input id="cls-opening" type="number" min="0" max="100000000" value="0" class="field-input mono" />
+                </div>
+              </div>
+
+              <div class="reconcile-box">
+                <div class="rec-row"><span>Cash Collected</span><strong id="cls-cash-in" class="mono emerald-txt">Rs 0</strong></div>
+                <div class="rec-row"><span>Cash Refunds</span><strong id="cls-cash-refunds" class="mono crimson-txt">- Rs 0</strong></div>
+                <div class="rec-row"><span>Cash Expenses</span><strong id="cls-cash-exp" class="mono crimson-txt">- Rs 0</strong></div>
+                <div class="rec-row"><span>Digital (EP / JC / Card)</span><strong id="cls-digital-in" class="mono">Rs 0</strong></div>
+                <hr class="divider" />
+                <div class="rec-row total"><span>Expected Drawer Cash</span><strong id="cls-expected" class="mono">Rs 0</strong></div>
+              </div>
+
+              <div class="field-group">
+                <label for="cls-actual">Actual Drawer Cash Counted (PKR)</label>
+                <input id="cls-actual" type="number" min="0" max="100000000" required placeholder="Enter counted cash" class="field-input mono" />
+              </div>
+
+              <div id="cls-variance-banner" class="variance-banner hidden">Exact Match</div>
+
+              <div class="field-group">
+                <label for="cls-notes">Closing Notes (Optional)</label>
+                <input id="cls-notes" type="text" maxlength="300" placeholder="Handover note or variance reason" class="field-input" />
+              </div>
+              <button type="submit" class="btn btn-emerald btn-lg">Save Daily Closing</button>
+            </form>
+          </div>
+
+          <div class="card" style="margin-top:18px">
+            <div class="card-head">
+              <h2>Expenses List</h2>
+              <span id="exp-list-total" class="mono" style="font-weight:700;color:var(--crimson)">Rs 0</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Title</th>
+                    <th>Category</th>
+                    <th>Method</th>
+                    <th class="num">Amount</th>
+                    <th>Notes</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="expenses-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:18px">
+            <div class="card-head">
+              <h2>Saved Daily Closings</h2>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th class="num">Opening</th>
+                    <th class="num">Cash In</th>
+                    <th class="num">Cash Exp</th>
+                    <th class="num">Expected</th>
+                    <th class="num">Actual</th>
+                    <th class="num">Variance</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="closings-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUB-TAB: DOCTOR COMMISSION SHARE -->
+        <div id="paysub-doctors" class="card hidden">
+          <div class="card-head">
+            <div>
+              <h2>Doctor / Room Commission Share</h2>
+              <div class="page-sub">Set each doctor's percentage share in <strong>Rooms &amp; Settings</strong>.</div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Doctor / Room</th>
+                  <th>Category</th>
+                  <th class="num">Patients (Done)</th>
+                  <th class="num">Gross</th>
+                  <th class="num">Refunds</th>
+                  <th class="num">Net Revenue</th>
+                  <th class="num">Share %</th>
+                  <th class="num">Doctor Share</th>
+                  <th class="num">Clinic Share</th>
+                </tr>
+              </thead>
+              <tbody id="doctor-shares-tbody"></tbody>
             </table>
           </div>
         </div>
@@ -317,7 +541,7 @@
             <div class="danger-zone">
               <div>
                 <div class="danger-title">Daily Token Counter Reset</div>
-                <div class="page-sub">Next token is #<span id="cfg-next-num">1</span></div>
+                <div class="page-sub">Next token is #<span id="cfg-next-num">1</span> · Expenses &amp; closings stay saved</div>
               </div>
               <div class="row-actions">
                 <button id="reset-counter-only-btn" class="btn btn-outline" type="button">Counter → #1</button>
@@ -340,6 +564,7 @@
                   <option value="Pharmacy">Pharmacy</option>
                 </select>
                 <input id="new-desk-fee" type="number" min="0" max="1000000" placeholder="Fee override" class="field-input mono flex-1" />
+                <input id="new-desk-commission" type="number" min="0" max="100" placeholder="Share %" class="field-input mono" style="width:96px" />
                 <button type="submit" class="btn btn-primary">Add</button>
               </div>
             </form>
@@ -382,22 +607,49 @@
 
   <!-- Payment Modal -->
   <div id="payment-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pay-modal-title">
-    <div class="modal-card">
+    <div class="modal-card modal-scroll">
       <h3 id="pay-modal-title">Update Payment</h3>
+      <button id="modal-collect-full-btn" class="btn btn-emerald full-width hidden" type="button">Collect Full Due</button>
+      <div class="field-row">
+        <div class="field-group flex-1">
+          <label for="modal-orig-fee-input">Original Fee (PKR)</label>
+          <input id="modal-orig-fee-input" type="number" min="0" max="1000000" class="field-input mono" />
+        </div>
+        <div class="field-group flex-1">
+          <label for="modal-discount-input">Discount (PKR)</label>
+          <input id="modal-discount-input" type="number" min="0" max="1000000" class="field-input mono" />
+        </div>
+      </div>
       <div class="field-group">
-        <label for="modal-fee-input">Fee Amount (PKR)</label>
-        <input id="modal-fee-input" type="number" min="0" max="1000000" class="field-input mono" />
+        <label for="modal-discount-reason">Discount Reason (Optional)</label>
+        <input id="modal-discount-reason" type="text" maxlength="120" placeholder="e.g. Follow-up, welfare" class="field-input" />
+      </div>
+      <div class="net-callout">
+        <span>Net Payable</span>
+        <strong id="modal-net-payable" class="mono">Rs 0</strong>
       </div>
       <div class="field-group">
         <label for="modal-status-select">Payment Status</label>
         <select id="modal-status-select" class="field-input">
           <option value="PAID">Paid</option>
+          <option value="PARTIAL">Partial</option>
           <option value="PENDING">Pending</option>
+          <option value="REFUNDED">Refunded</option>
           <option value="FREE">Free</option>
         </select>
       </div>
+      <div class="field-group hidden" id="modal-paid-group">
+        <label for="modal-paid-input">Paid Amount (PKR)</label>
+        <input id="modal-paid-input" type="number" min="0" max="1000000" class="field-input mono" />
+      </div>
+      <div class="field-group hidden" id="modal-refund-group">
+        <label for="modal-refund-input">Refund Amount (PKR)</label>
+        <input id="modal-refund-input" type="number" min="0" max="1000000" class="field-input mono" />
+        <label for="modal-refund-reason" style="margin-top:6px">Refund Reason (Optional)</label>
+        <input id="modal-refund-reason" type="text" maxlength="120" placeholder="e.g. Doctor unavailable, cancelled" class="field-input" />
+      </div>
       <div class="field-group" id="modal-method-group">
-        <label for="modal-method-select">Payment Method</label>
+        <label for="modal-method-select">Payment / Refund Method</label>
         <select id="modal-method-select" class="field-input">
           <option value="CASH">Cash</option>
           <option value="EASYPAISA">Easypaisa</option>
@@ -408,6 +660,35 @@
       <div class="btn-grid-2">
         <button id="modal-cancel-btn" class="btn btn-outline" type="button">Cancel</button>
         <button id="modal-save-btn" class="btn btn-primary" type="button">Save Payment</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Edit Room / Commission Modal -->
+  <div id="desk-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="desk-modal-title">
+    <div class="modal-card">
+      <h3 id="desk-modal-title">Edit Room &amp; Share %</h3>
+      <div class="field-group">
+        <label for="dm-name">Room / Doctor Name</label>
+        <input id="dm-name" type="text" maxlength="80" class="field-input" />
+      </div>
+      <div class="field-group">
+        <label for="dm-urdu">Urdu Voice Name (Optional)</label>
+        <input id="dm-urdu" type="text" maxlength="80" class="field-input" />
+      </div>
+      <div class="field-row">
+        <div class="field-group flex-1">
+          <label for="dm-fee">Fee Override (Rs)</label>
+          <input id="dm-fee" type="number" min="0" max="1000000" placeholder="Default" class="field-input mono" />
+        </div>
+        <div class="field-group flex-1">
+          <label for="dm-commission">Doctor Share %</label>
+          <input id="dm-commission" type="number" min="0" max="100" placeholder="0" class="field-input mono" />
+        </div>
+      </div>
+      <div class="btn-grid-2">
+        <button id="dm-cancel-btn" class="btn btn-outline" type="button">Cancel</button>
+        <button id="dm-save-btn" class="btn btn-primary" type="button">Save Room</button>
       </div>
     </div>
   </div>

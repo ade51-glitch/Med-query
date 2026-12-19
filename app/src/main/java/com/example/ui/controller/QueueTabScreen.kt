@@ -18,17 +18,25 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PersonOff
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -37,14 +45,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.rounded.Payments
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,11 +58,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentStatus
+import com.example.data.model.PaymentUpdateRequest
 import com.example.data.model.TokenItem
 import com.example.data.model.TokenStatus
 import com.example.ui.components.CategoryBadge
@@ -96,7 +100,7 @@ fun QueueTabScreen(
     onCallToken: (Long) -> Unit,
     onMarkTokenNoShow: (Long) -> Unit,
     onRecallToken: (Long) -> Unit,
-    onUpdateTokenPayment: (Long, Int, PaymentStatus, PaymentMethod) -> Unit = { _, _, _, _ -> },
+    onUpdateTokenPayment: (PaymentUpdateRequest) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedFilter by remember { mutableStateOf(QueueFilterTab.WAITING) }
@@ -343,8 +347,8 @@ fun QueueTabScreen(
         EditPaymentDialog(
             token = target,
             onDismiss = { editingPaymentToken = null },
-            onSave = { fee, status, method ->
-                onUpdateTokenPayment(target.id, fee, status, method)
+            onSave = { request ->
+                onUpdateTokenPayment(request)
                 editingPaymentToken = null
             }
         )
@@ -436,6 +440,29 @@ private fun PaymentSummaryCard(state: ClinicQueueUiState) {
                 if (state.jazzcashTotalPkr > 0) add("JazzCash: Rs ${state.jazzcashTotalPkr}")
                 if (state.cardTotalPkr > 0) add("Card: Rs ${state.cardTotalPkr}")
             }
+            if (state.totalDiscountsPkr > 0 || state.totalRefundsPkr > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (state.totalDiscountsPkr > 0) {
+                        Text(
+                            text = "Discounts: Rs ${state.totalDiscountsPkr}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = RoyalBlue
+                        )
+                    }
+                    if (state.totalRefundsPkr > 0) {
+                        Text(
+                            text = "Refunds: Rs ${state.totalRefundsPkr}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CrimsonDark
+                        )
+                    }
+                }
+            }
             if (breakdown.isNotEmpty()) {
                 Text(
                     text = breakdown.joinToString("  ·  "),
@@ -448,12 +475,23 @@ private fun PaymentSummaryCard(state: ClinicQueueUiState) {
 }
 
 @Composable
-private fun EditPaymentDialog(
+internal fun EditPaymentDialog(
     token: TokenItem,
     onDismiss: () -> Unit,
-    onSave: (Int, PaymentStatus, PaymentMethod) -> Unit
+    onSave: (PaymentUpdateRequest) -> Unit
 ) {
-    var feeText by remember(token.id) { mutableStateOf(token.feeAmount.toString()) }
+    var origFeeText by remember(token.id) { mutableStateOf(token.effectiveOriginalFee.toString()) }
+    var discountText by remember(token.id) {
+        mutableStateOf(if (token.discountAmount > 0) token.discountAmount.toString() else "")
+    }
+    var discountReason by remember(token.id) { mutableStateOf(token.discountReason) }
+    var paidText by remember(token.id) {
+        mutableStateOf(if (token.effectivePaidAmount > 0) token.effectivePaidAmount.toString() else "")
+    }
+    var refundText by remember(token.id) {
+        mutableStateOf(if (token.effectiveRefundAmount > 0) token.effectiveRefundAmount.toString() else "")
+    }
+    var refundReason by remember(token.id) { mutableStateOf(token.refundReason) }
     var status by remember(token.id) { mutableStateOf(token.paymentStatus) }
     var method by remember(token.id) {
         mutableStateOf(
@@ -461,42 +499,170 @@ private fun EditPaymentDialog(
         )
     }
 
+    val origVal = if (status == PaymentStatus.FREE) 0 else origFeeText.toIntOrNull() ?: 0
+    val discVal = if (status == PaymentStatus.FREE) 0 else (discountText.toIntOrNull() ?: 0).coerceIn(0, origVal)
+    val netFee = (origVal - discVal).coerceAtLeast(0)
+    val paidVal = (paidText.toIntOrNull() ?: 0).coerceIn(0, netFee)
+    val refundVal = (refundText.toIntOrNull() ?: 0).coerceIn(0, netFee)
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Payment · Token #${token.tokenNumber}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = if (status == PaymentStatus.FREE) "0" else feeText,
-                    onValueChange = { feeText = it.filter { ch -> ch.isDigit() }.take(7) },
-                    enabled = status != PaymentStatus.FREE,
-                    label = { Text("Fee Amount (PKR)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PaymentStatus.entries.forEach { st ->
-                        FilterChip(
-                            selected = status == st,
-                            onClick = { status = st },
-                            label = { Text(st.label) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = RoyalBlueSoft,
-                                selectedLabelColor = RoyalBlue
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (token.dueAmount > 0) {
+                    Button(
+                        onClick = {
+                            onSave(
+                                PaymentUpdateRequest(
+                                    tokenId = token.id,
+                                    originalFee = token.effectiveOriginalFee,
+                                    discountAmount = token.discountAmount,
+                                    discountReason = token.discountReason,
+                                    feeAmount = token.feeAmount,
+                                    paidAmount = token.feeAmount,
+                                    refundAmount = token.effectiveRefundAmount,
+                                    refundReason = token.refundReason,
+                                    paymentStatus = PaymentStatus.PAID,
+                                    paymentMethod = method
+                                )
                             )
-                        )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldDark),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("collect_full_due_btn")
+                    ) {
+                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Collect Full Due (Rs ${token.dueAmount} · ${method.label})")
                     }
                 }
-                if (status == PaymentStatus.PAID) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Payment Method", style = MaterialTheme.typography.labelMedium, color = SlateMuted)
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = if (status == PaymentStatus.FREE) "0" else origFeeText,
+                        onValueChange = { origFeeText = it.filter { ch -> ch.isDigit() }.take(7) },
+                        enabled = status != PaymentStatus.FREE,
+                        label = { Text("Fee (Rs)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = if (status == PaymentStatus.FREE) "0" else discountText,
+                        onValueChange = { discountText = it.filter { ch -> ch.isDigit() }.take(7) },
+                        enabled = status != PaymentStatus.FREE,
+                        label = { Text("Discount") },
+                        placeholder = { Text("0") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                if (discVal > 0 && status != PaymentStatus.FREE) {
+                    OutlinedTextField(
+                        value = discountReason,
+                        onValueChange = { discountReason = it.take(120) },
+                        label = { Text("Discount Reason") },
+                        placeholder = { Text("Follow-up, Staff, Poor patient...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Net Payable: Rs $netFee",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = EmeraldDark
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Status", style = MaterialTheme.typography.labelMedium, color = SlateMuted)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(PaymentStatus.PAID, PaymentStatus.PARTIAL, PaymentStatus.PENDING).forEach { st ->
+                            FilterChip(
+                                selected = status == st,
+                                onClick = { status = st },
+                                label = { Text(st.label, maxLines = 1, fontSize = 11.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = RoyalBlueSoft,
+                                    selectedLabelColor = RoyalBlue
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(PaymentStatus.FREE, PaymentStatus.REFUNDED).forEach { st ->
+                            FilterChip(
+                                selected = status == st,
+                                onClick = {
+                                    status = st
+                                    if (st == PaymentStatus.REFUNDED && refundText.isBlank()) {
+                                        refundText = (if (token.effectivePaidAmount > 0) token.effectivePaidAmount else netFee).toString()
+                                    }
+                                },
+                                label = { Text(st.label, maxLines = 1, fontSize = 11.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = if (st == PaymentStatus.REFUNDED) CrimsonSoft else RoyalBlueSoft,
+                                    selectedLabelColor = if (st == PaymentStatus.REFUNDED) CrimsonDark else RoyalBlue
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                if (status == PaymentStatus.PARTIAL) {
+                    OutlinedTextField(
+                        value = paidText,
+                        onValueChange = { paidText = it.filter { ch -> ch.isDigit() }.take(7) },
+                        label = { Text("Paid Amount (Rs)") },
+                        supportingText = { Text("Remaining due: Rs ${(netFee - paidVal).coerceAtLeast(0)}") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (status == PaymentStatus.REFUNDED) {
+                    OutlinedTextField(
+                        value = refundText,
+                        onValueChange = { refundText = it.filter { ch -> ch.isDigit() }.take(7) },
+                        label = { Text("Refund Amount (Rs)") },
+                        supportingText = { Text("Max refundable: Rs $netFee") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = refundReason,
+                        onValueChange = { refundReason = it.take(120) },
+                        label = { Text("Refund Reason") },
+                        placeholder = { Text("Doctor unavailable, cancelled...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (status == PaymentStatus.PAID || status == PaymentStatus.PARTIAL || status == PaymentStatus.REFUNDED) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = if (status == PaymentStatus.REFUNDED) "Refund Method" else "Payment Method",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SlateMuted
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(PaymentMethod.CASH, PaymentMethod.EASYPAISA).forEach { m ->
                                 FilterChip(
                                     selected = method == m,
                                     onClick = { method = m },
-                                    label = { Text(m.label) }
+                                    label = { Text(m.label) },
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
@@ -505,7 +671,8 @@ private fun EditPaymentDialog(
                                 FilterChip(
                                     selected = method == m,
                                     onClick = { method = m },
-                                    label = { Text(m.label) }
+                                    label = { Text(m.label) },
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
@@ -516,9 +683,31 @@ private fun EditPaymentDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val fee = if (status == PaymentStatus.FREE) 0 else feeText.toIntOrNull() ?: 0
-                    val finalMethod = if (status == PaymentStatus.PAID) method else PaymentMethod.NONE
-                    onSave(fee, status, finalMethod)
+                    val finalMethod = when (status) {
+                        PaymentStatus.FREE, PaymentStatus.PENDING -> PaymentMethod.NONE
+                        else -> method
+                    }
+                    val finalPaid = when (status) {
+                        PaymentStatus.PAID -> netFee
+                        PaymentStatus.PARTIAL -> paidVal
+                        PaymentStatus.REFUNDED -> maxOf(token.effectivePaidAmount, refundVal).coerceAtMost(netFee)
+                        else -> 0
+                    }
+                    val finalRefund = if (status == PaymentStatus.REFUNDED) refundVal else 0
+                    onSave(
+                        PaymentUpdateRequest(
+                            tokenId = token.id,
+                            originalFee = origVal,
+                            discountAmount = discVal,
+                            discountReason = discountReason,
+                            feeAmount = netFee,
+                            paidAmount = finalPaid,
+                            refundAmount = finalRefund,
+                            refundReason = refundReason,
+                            paymentStatus = status,
+                            paymentMethod = finalMethod
+                        )
+                    )
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue)
             ) {
@@ -640,9 +829,12 @@ private fun QueueTokenCard(
                             style = MaterialTheme.typography.bodyMedium,
                             color = SlateMuted
                         )
+                        val discSuffix = if (token.discountAmount > 0) " · -Rs ${token.discountAmount} disc" else ""
                         val (payBg, payFg, payLabel) = when (token.paymentStatus) {
-                            PaymentStatus.PAID -> Triple(EmeraldSoft, EmeraldDark, "Paid Rs ${token.feeAmount} · ${token.paymentMethod.label}")
-                            PaymentStatus.PENDING -> Triple(AmberSoft, AmberDark, "Pending Rs ${token.feeAmount} · Tap to update")
+                            PaymentStatus.PAID -> Triple(EmeraldSoft, EmeraldDark, "Paid Rs ${token.effectivePaidAmount} · ${token.paymentMethod.label}$discSuffix")
+                            PaymentStatus.PARTIAL -> Triple(AmberSoft, AmberDark, "Partial Rs ${token.effectivePaidAmount}/${token.feeAmount} · Due Rs ${token.dueAmount}")
+                            PaymentStatus.PENDING -> Triple(AmberSoft, AmberDark, "Due Rs ${token.feeAmount} · Tap to collect")
+                            PaymentStatus.REFUNDED -> Triple(CrimsonSoft, CrimsonDark, "Refunded Rs ${token.effectiveRefundAmount}")
                             PaymentStatus.FREE -> Triple(RoyalBlueSoft, RoyalBlue, "Free")
                         }
                         Surface(

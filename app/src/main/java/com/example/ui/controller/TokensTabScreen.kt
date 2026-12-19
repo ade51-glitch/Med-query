@@ -65,6 +65,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.ui.text.input.KeyboardType
 import com.example.data.model.DeskRoom
+import com.example.data.model.IssueTokenRequest
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentStatus
 import com.example.data.model.ServiceCategory
@@ -77,7 +78,9 @@ import com.example.ui.theme.ClinicalBorder
 import com.example.ui.theme.ClinicalCanvas
 import com.example.ui.theme.ClinicalSurface
 import com.example.ui.theme.ClinicalSurfaceAlt
+import com.example.ui.theme.CrimsonDark
 import com.example.ui.theme.CrimsonNoShow
+import com.example.ui.theme.CrimsonSoft
 import com.example.ui.theme.DeepIndigo
 import com.example.ui.theme.EmeraldDark
 import com.example.ui.theme.EmeraldSoft
@@ -93,7 +96,7 @@ import com.example.ui.viewmodel.ClinicQueueUiState
 @Composable
 fun TokensTabScreen(
     state: ClinicQueueUiState,
-    onIssueToken: (ServiceCategory, DeskRoom, String, Int, PaymentStatus, PaymentMethod) -> Unit,
+    onIssueToken: (IssueTokenRequest) -> Unit,
     onCallToken: (Long) -> Unit,
     onResetCounter: (Boolean) -> Unit,
     modifier: Modifier = Modifier
@@ -115,6 +118,9 @@ fun TokensTabScreen(
     var feeInput by remember(defaultFeeForSelection) {
         mutableStateOf(defaultFeeForSelection.toString())
     }
+    var discountInput by remember { mutableStateOf("") }
+    var discountReasonInput by remember { mutableStateOf("") }
+    var paidNowInput by remember { mutableStateOf("") }
     var paymentStatus by remember { mutableStateOf(PaymentStatus.PAID) }
     var paymentMethod by remember { mutableStateOf(PaymentMethod.CASH) }
 
@@ -262,41 +268,106 @@ fun TokensTabScreen(
                                     )
                                 }
 
-                                OutlinedTextField(
-                                    value = if (paymentStatus == PaymentStatus.FREE) "0" else feeInput,
-                                    onValueChange = { raw ->
-                                        val digits = raw.filter { it.isDigit() }.take(7)
-                                        feeInput = digits
-                                    },
-                                    enabled = paymentStatus != PaymentStatus.FREE,
-                                    label = { Text("Fee Amount (Rs)") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("token_fee_input")
-                                )
+                                val originalFeeVal = if (paymentStatus == PaymentStatus.FREE) 0 else feeInput.toIntOrNull() ?: 0
+                                val discountVal = if (paymentStatus == PaymentStatus.FREE) 0 else (discountInput.toIntOrNull() ?: 0).coerceIn(0, originalFeeVal)
+                                val netFeeVal = (originalFeeVal - discountVal).coerceAtLeast(0)
+                                val paidNowVal = when (paymentStatus) {
+                                    PaymentStatus.PARTIAL -> (paidNowInput.toIntOrNull() ?: 0).coerceIn(0, netFeeVal)
+                                    PaymentStatus.PAID -> netFeeVal
+                                    else -> 0
+                                }
 
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    PaymentStatus.entries.forEach { st ->
+                                    OutlinedTextField(
+                                        value = if (paymentStatus == PaymentStatus.FREE) "0" else feeInput,
+                                        onValueChange = { raw ->
+                                            feeInput = raw.filter { it.isDigit() }.take(7)
+                                        },
+                                        enabled = paymentStatus != PaymentStatus.FREE,
+                                        label = { Text("Fee (Rs)") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("token_fee_input")
+                                    )
+                                    OutlinedTextField(
+                                        value = if (paymentStatus == PaymentStatus.FREE) "0" else discountInput,
+                                        onValueChange = { raw ->
+                                            discountInput = raw.filter { it.isDigit() }.take(7)
+                                        },
+                                        enabled = paymentStatus != PaymentStatus.FREE,
+                                        label = { Text("Discount (Rs)") },
+                                        placeholder = { Text("0") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("token_discount_input")
+                                    )
+                                }
+
+                                if (discountVal > 0 && paymentStatus != PaymentStatus.FREE) {
+                                    OutlinedTextField(
+                                        value = discountReasonInput,
+                                        onValueChange = { discountReasonInput = it.take(120) },
+                                        label = { Text("Discount Reason (Optional)") },
+                                        placeholder = { Text("e.g., Follow-up, Staff, Poor patient") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("token_discount_reason_input")
+                                    )
+                                    Text(
+                                        text = "Net Payable: Rs $netFeeVal (Saved Rs $discountVal)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = EmeraldDark
+                                    )
+                                }
+
+                                val issueStatuses = listOf(
+                                    PaymentStatus.PAID,
+                                    PaymentStatus.PARTIAL,
+                                    PaymentStatus.PENDING,
+                                    PaymentStatus.FREE
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    issueStatuses.forEach { st ->
                                         FilterChip(
                                             selected = paymentStatus == st,
                                             onClick = { paymentStatus = st },
-                                            label = { Text(st.label, maxLines = 1) },
+                                            label = {
+                                                Text(
+                                                    text = st.label,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    fontSize = 11.sp
+                                                )
+                                            },
                                             colors = FilterChipDefaults.filterChipColors(
                                                 selectedContainerColor = when (st) {
                                                     PaymentStatus.PAID -> EmeraldSoft
+                                                    PaymentStatus.PARTIAL -> AmberSoft
                                                     PaymentStatus.PENDING -> AmberSoft
                                                     PaymentStatus.FREE -> RoyalBlueSoft
+                                                    PaymentStatus.REFUNDED -> CrimsonSoft
                                                 },
                                                 selectedLabelColor = when (st) {
                                                     PaymentStatus.PAID -> EmeraldDark
+                                                    PaymentStatus.PARTIAL -> AmberDark
                                                     PaymentStatus.PENDING -> AmberDark
                                                     PaymentStatus.FREE -> RoyalBlue
+                                                    PaymentStatus.REFUNDED -> CrimsonDark
                                                 }
                                             ),
                                             modifier = Modifier
@@ -306,7 +377,26 @@ fun TokensTabScreen(
                                     }
                                 }
 
-                                if (paymentStatus == PaymentStatus.PAID) {
+                                if (paymentStatus == PaymentStatus.PARTIAL) {
+                                    OutlinedTextField(
+                                        value = paidNowInput,
+                                        onValueChange = { raw ->
+                                            paidNowInput = raw.filter { it.isDigit() }.take(7)
+                                        },
+                                        label = { Text("Paid Now (Rs)") },
+                                        supportingText = {
+                                            Text("Remaining due: Rs ${(netFeeVal - paidNowVal).coerceAtLeast(0)}")
+                                        },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("token_paid_now_input")
+                                    )
+                                }
+
+                                if (paymentStatus == PaymentStatus.PAID || paymentStatus == PaymentStatus.PARTIAL) {
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         listOf(
                                             listOf(PaymentMethod.CASH, PaymentMethod.EASYPAISA),
@@ -337,18 +427,38 @@ fun TokensTabScreen(
                             }
                         }
 
-                        val resolvedFee = if (paymentStatus == PaymentStatus.FREE) 0 else feeInput.toIntOrNull() ?: 0
+                        val originalFeeVal = if (paymentStatus == PaymentStatus.FREE) 0 else feeInput.toIntOrNull() ?: 0
+                        val discountVal = if (paymentStatus == PaymentStatus.FREE) 0 else (discountInput.toIntOrNull() ?: 0).coerceIn(0, originalFeeVal)
+                        val resolvedFee = (originalFeeVal - discountVal).coerceAtLeast(0)
+                        val resolvedPaid = when (paymentStatus) {
+                            PaymentStatus.PARTIAL -> (paidNowInput.toIntOrNull() ?: 0).coerceIn(0, resolvedFee)
+                            PaymentStatus.PAID -> resolvedFee
+                            else -> 0
+                        }
                         Button(
                             onClick = {
                                 onIssueToken(
-                                    selectedCategory,
-                                    selectedDesk,
-                                    patientNameInput,
-                                    resolvedFee,
-                                    paymentStatus,
-                                    if (paymentStatus == PaymentStatus.PAID) paymentMethod else PaymentMethod.NONE
+                                    IssueTokenRequest(
+                                        category = selectedCategory,
+                                        desk = selectedDesk,
+                                        patientName = patientNameInput,
+                                        originalFee = originalFeeVal,
+                                        discountAmount = discountVal,
+                                        discountReason = discountReasonInput,
+                                        feeAmount = resolvedFee,
+                                        paidAmount = if (paymentStatus == PaymentStatus.PARTIAL) resolvedPaid else -1,
+                                        paymentStatus = paymentStatus,
+                                        paymentMethod = if (paymentStatus == PaymentStatus.PAID || paymentStatus == PaymentStatus.PARTIAL) {
+                                            paymentMethod
+                                        } else {
+                                            PaymentMethod.NONE
+                                        }
+                                    )
                                 )
                                 patientNameInput = ""
+                                discountInput = ""
+                                discountReasonInput = ""
+                                paidNowInput = ""
                                 paymentStatus = PaymentStatus.PAID
                             },
                             shape = RoundedCornerShape(16.dp),
@@ -363,7 +473,9 @@ fun TokensTabScreen(
                             Text(
                                 text = when (paymentStatus) {
                                     PaymentStatus.FREE -> "Issue Token #${state.settings.nextTokenNumber} · Free"
-                                    PaymentStatus.PENDING -> "Issue #${state.settings.nextTokenNumber} · Pending Rs $resolvedFee"
+                                    PaymentStatus.PENDING -> "Issue #${state.settings.nextTokenNumber} · Due Rs $resolvedFee"
+                                    PaymentStatus.PARTIAL -> "Issue #${state.settings.nextTokenNumber} · Paid Rs $resolvedPaid"
+                                    PaymentStatus.REFUNDED -> "Issue #${state.settings.nextTokenNumber} · Refunded"
                                     PaymentStatus.PAID -> "Issue #${state.settings.nextTokenNumber} · Paid Rs $resolvedFee"
                                 },
                                 style = MaterialTheme.typography.titleMedium,
@@ -396,6 +508,8 @@ fun TokensTabScreen(
                         val paymentLine = when (token.paymentStatus) {
                             PaymentStatus.FREE -> "Fee: FREE"
                             PaymentStatus.PENDING -> "Fee: Rs ${token.feeAmount} (PENDING)"
+                            PaymentStatus.PARTIAL -> "Paid: Rs ${token.effectivePaidAmount} / ${token.feeAmount} (DUE: Rs ${token.dueAmount})"
+                            PaymentStatus.REFUNDED -> "Refunded: Rs ${token.effectiveRefundAmount}"
                             PaymentStatus.PAID -> "Fee: Rs ${token.feeAmount} (PAID · ${token.paymentMethod.label})"
                         }
                         val shareText = buildString {
@@ -406,6 +520,10 @@ fun TokensTabScreen(
                             }
                             appendLine("Room: ${token.deskName}")
                             appendLine("Service: ${token.category.displayName}")
+                            if (token.discountAmount > 0) {
+                                appendLine("Original Fee: Rs ${token.effectiveOriginalFee}")
+                                appendLine("Discount: -Rs ${token.discountAmount}${if (token.discountReason.isNotBlank()) " (${token.discountReason})" else ""}")
+                            }
                             appendLine(paymentLine)
                             appendLine("Issued: ${TimeFormatters.formatSlipDateTime(token.issuedAtMillis)}")
                             appendLine("Patients ahead: $peopleAhead")
@@ -474,7 +592,7 @@ fun TokensTabScreen(
             onDismissRequest = { showResetDialog = false },
             title = { Text("Reset Daily Token Counter?") },
             text = {
-                Text("Choose whether to reset only the next token number to #1, or clear today's full queue list and restart from #1.")
+                Text("Choose whether to reset only the next token number to #1, or clear today's full queue list and restart from #1.\n\nTip: Before clearing tokens, open Accounts tab to save your Daily Closing or export Excel CSV. Expenses and saved closings are never deleted.")
             },
             confirmButton = {
                 Button(
@@ -528,8 +646,13 @@ private fun printThermalSlip(
     val paymentLabel = when (token.paymentStatus) {
         PaymentStatus.FREE -> "FREE"
         PaymentStatus.PENDING -> "Rs ${token.feeAmount} · PENDING"
+        PaymentStatus.PARTIAL -> "Paid Rs ${token.effectivePaidAmount} / ${token.feeAmount} · DUE Rs ${token.dueAmount}"
+        PaymentStatus.REFUNDED -> "REFUNDED Rs ${token.effectiveRefundAmount}"
         PaymentStatus.PAID -> "Rs ${token.feeAmount} · PAID (${escapeHtml(token.paymentMethod.label)})"
     }
+    val discountHtml = if (token.discountAmount > 0) {
+        "<div style='font-size:11px;color:#444;margin-top:4px;'>Fee Rs ${token.effectiveOriginalFee} · Discount -Rs ${token.discountAmount}${if (token.discountReason.isNotBlank()) " (${escapeHtml(token.discountReason)})" else ""}</div>"
+    } else ""
     val html = """
         <html>
         <body style="font-family:sans-serif;text-align:center;padding:18px;max-width:280px;margin:auto;border:1px dashed #333;">
@@ -540,6 +663,7 @@ private fun printThermalSlip(
             ${if (safePatient.isNotBlank()) "<div style='font-size:14px;font-weight:600;'>$safePatient</div>" else ""}
             <div style="font-size:15px;font-weight:700;margin-top:6px;">$safeDesk</div>
             <div style="font-size:12px;color:#444;">$safeCategory</div>
+            $discountHtml
             <div style="font-size:12px;font-weight:700;margin-top:8px;padding:4px 8px;border:1px solid #333;display:inline-block;">$paymentLabel</div>
             <hr style="border:none;border-top:1px dashed #999;margin:12px 0;"/>
             <div style="font-size:11px;color:#555;">${escapeHtml(TimeFormatters.formatSlipDateTime(token.issuedAtMillis))}</div>
@@ -696,6 +820,21 @@ private fun TokenSlipPreviewCard(
                             color = RoyalBlue
                         )
                     }
+                    if (token.discountAmount > 0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Discount", style = MaterialTheme.typography.bodyMedium, color = SlateMuted)
+                            Text(
+                                text = "-Rs ${token.discountAmount}${if (token.discountReason.isNotBlank()) " · ${token.discountReason}" else ""}",
+                                fontFamily = JetBrainsMono,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = EmeraldDark
+                            )
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -705,6 +844,8 @@ private fun TokenSlipPreviewCard(
                         val (payText, payColor) = when (token.paymentStatus) {
                             PaymentStatus.FREE -> "FREE" to RoyalBlue
                             PaymentStatus.PENDING -> "Rs ${token.feeAmount} · Pending" to AmberDark
+                            PaymentStatus.PARTIAL -> "Paid Rs ${token.effectivePaidAmount} · Due Rs ${token.dueAmount}" to AmberDark
+                            PaymentStatus.REFUNDED -> "Refunded Rs ${token.effectiveRefundAmount}" to CrimsonDark
                             PaymentStatus.PAID -> "Rs ${token.feeAmount} · Paid (${token.paymentMethod.label})" to EmeraldDark
                         }
                         Text(

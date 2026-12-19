@@ -35,13 +35,16 @@ enum class ControllerTab(val label: String) {
     TOKENS("Tokens"),
     CALL("Call"),
     QUEUE("Queue"),
+    ACCOUNTS("Accounts"),
     MORE("More")
 }
 
 enum class PaymentStatus(val label: String) {
     PAID("Paid"),
+    PARTIAL("Partial"),
     PENDING("Pending"),
-    FREE("Free");
+    FREE("Free"),
+    REFUNDED("Refunded");
 
     companion object {
         fun fromString(value: String): PaymentStatus =
@@ -74,19 +77,59 @@ data class TokenItem(
     val urduDeskName: String = "",
     val status: TokenStatus,
     val feeAmount: Int = 0,
+    val originalFee: Int = 0,
+    val discountAmount: Int = 0,
+    val discountReason: String = "",
+    val paidAmount: Int = 0,
+    val refundAmount: Int = 0,
+    val refundReason: String = "",
+    val refundedAtMillis: Long? = null,
     val paymentStatus: PaymentStatus = PaymentStatus.PAID,
     val paymentMethod: PaymentMethod = PaymentMethod.CASH,
     val issuedAtMillis: Long,
     val calledAtMillis: Long? = null,
     val completedAtMillis: Long? = null
-)
+) {
+    val effectiveOriginalFee: Int
+        get() = if (originalFee > 0 || discountAmount > 0) originalFee else feeAmount
+
+    val effectivePaidAmount: Int
+        get() = when (paymentStatus) {
+            PaymentStatus.PAID -> if (paidAmount > 0) paidAmount.coerceAtMost(feeAmount) else feeAmount
+            PaymentStatus.PARTIAL -> paidAmount.coerceIn(0, feeAmount)
+            PaymentStatus.REFUNDED -> when {
+                paidAmount > 0 -> paidAmount.coerceAtMost(feeAmount)
+                refundAmount > 0 -> refundAmount.coerceAtMost(feeAmount)
+                else -> feeAmount
+            }
+            PaymentStatus.PENDING, PaymentStatus.FREE -> 0
+        }
+
+    val effectiveRefundAmount: Int
+        get() = when (paymentStatus) {
+            PaymentStatus.REFUNDED -> if (refundAmount > 0) refundAmount.coerceAtMost(effectivePaidAmount) else effectivePaidAmount
+            PaymentStatus.PAID, PaymentStatus.PARTIAL -> refundAmount.coerceIn(0, effectivePaidAmount)
+            PaymentStatus.PENDING, PaymentStatus.FREE -> 0
+        }
+
+    val dueAmount: Int
+        get() = when (paymentStatus) {
+            PaymentStatus.PENDING -> feeAmount.coerceAtLeast(0)
+            PaymentStatus.PARTIAL -> (feeAmount - effectivePaidAmount).coerceAtLeast(0)
+            PaymentStatus.PAID, PaymentStatus.FREE, PaymentStatus.REFUNDED -> 0
+        }
+
+    val netCollectedAmount: Int
+        get() = (effectivePaidAmount - effectiveRefundAmount).coerceAtLeast(0)
+}
 
 data class DeskRoom(
     val id: Long = 0,
     val name: String,
     val urduName: String = "",
     val category: ServiceCategory,
-    val defaultFee: Int? = null
+    val defaultFee: Int? = null,
+    val commissionPercent: Int? = null
 )
 
 data class ClinicSettings(
