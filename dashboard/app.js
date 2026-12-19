@@ -10,7 +10,9 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
+  getDocsFromServer,
   getFirestore,
   onSnapshot,
   runTransaction,
@@ -61,6 +63,9 @@ const state = {
   initialTokensLoaded: false,
   audioEnabled: false,
   editingPaymentTokenId: null,
+  syncHealthy: false,
+  syncError: null,
+  lastSyncedAt: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -93,6 +98,47 @@ function showAuthError(msg) {
   }
 }
 
+function setSyncStatus(mode, errorText = '') {
+  const pill = $('sync-pill');
+  const pillText = $('sync-pill-text');
+  const banner = $('sync-error-banner');
+  const bannerText = $('sync-error-text');
+  if (mode === 'live') {
+    state.syncHealthy = true;
+    state.syncError = null;
+    state.lastSyncedAt = Date.now();
+    pill.className = 'sync-pill';
+    pillText.textContent = 'Live Cloud Sync';
+    banner.classList.add('hidden');
+  } else if (mode === 'error') {
+    state.syncHealthy = false;
+    state.syncError = errorText || 'Sync error';
+    pill.className = 'sync-pill error';
+    pillText.textContent = 'Sync Error';
+    bannerText.textContent = `Cloud sync error: ${state.syncError}`;
+    banner.classList.remove('hidden');
+  } else {
+    state.syncHealthy = false;
+    pill.className = 'sync-pill connecting';
+    pillText.textContent = 'Connecting...';
+  }
+  updateSyncMeta();
+}
+
+function updateSyncMeta() {
+  const el = $('sync-meta');
+  if (!el) return;
+  const timeStr = state.lastSyncedAt ? formatTime(state.lastSyncedAt) : 'waiting...';
+  el.textContent = `${state.tokens.length} tokens · ${timeStr}`;
+}
+
+function reportError(prefix, err) {
+  const msg = `${prefix}: ${err?.message || err || 'Unknown error'}`;
+  console.error(msg, err);
+  setSyncStatus('error', msg);
+  showToast(msg);
+}
+
 function getSavedWebAppId() {
   return (localStorage.getItem(STORAGE_APP_ID_KEY) || '').trim();
 }
@@ -119,6 +165,9 @@ function initFirebase() {
     $('auth-screen').classList.add('hidden');
     $('app-shell').classList.remove('hidden');
     $('user-email').textContent = user.email || user.uid;
+    $('user-uid').textContent = `ID: ${user.uid.slice(0, 8)}`;
+    $('user-uid').title = `Full Sync Account ID: ${user.uid} (click to copy)`;
+    setSyncStatus('connecting');
     await ensureSeeded();
     startListeners();
   });
@@ -159,16 +208,111 @@ async function ensureSeeded() {
       });
       await batch.commit();
     }
-    const settingsSnap = await getDocs(collection(state.db, 'clinics', state.user.uid, 'meta'));
-    if (settingsSnap.empty) {
+    const settingsSnap = await getDoc(refs.settingsDoc);
+    if (!settingsSnap.exists()) {
       await setDoc(refs.settingsDoc, {
         ...state.settings,
         updatedAt: serverTimestamp(),
       });
     }
+    setSyncStatus('live');
   } catch (err) {
-    showToast(`Sync setup error: ${err.message}`);
+    reportError('Sync setup error', err);
   }
+}
+
+async function upsertSettings(patch) {
+  const refs = clinicRefs();
+  const snap = await getDoc(refs.settingsDoc);
+  if (snap.exists()) {
+    await updateDoc(refs.settingsDoc, { ...patch, updatedAt: serverTimestamp() });
+  } else {
+    await setDoc(refs.settingsDoc, {
+      ...state.settings,
+      ...patch,
+      updatedAt: serverTimestamp(),
+    });
+  }
+}
+
+async function forceRefreshFromServer() {
+  if (!state.user) return;
+  const btn = $('force-refresh-btn');
+  const retryBtn = $('sync-retry-btn');
+  btn.disabled = true;
+  retryBtn.disabled = true;
+  btn.textContent = 'Syncing...';
+  setSyncStatus('connecting');
+  try {
+    await ensureSeeded();
+    const refs = clinicRefs();
+    const [sSnap, dSnap, tSnap] = await Promise.all([
+      getDoc(refs.settingsDoc),
+      getDocsFromServer(refs.desksCol),
+      getDocsFromServer(refs.tokensCol),
+    ]);
+    if (sSnap.exists()) {
+      const d = sSnap.data();
+      state.settings = {
+        clinicName: d.clinicName || 'My Clinic',
+        activeDeskId: Number(d.activeDeskId) || 1,
+        nextTokenNumber: Number(d.nextTokenNumber) || 1,
+        defaultDoctorFee: Number(d.defaultDoctorFee ?? 500),
+        defaultLabFee: Number(d.defaultLabFee ?? 300),
+        defaultPharmacyFee: Number(d.defaultPharmacyFee ?? 0),
+        voiceLanguage: d.voiceLanguage || 'URDU',
+        voiceSpeed: Number(d.voiceSpeed ?? 0.95),
+        chimeEnabled: d.chimeEnabled !== false,
+        speakOnMobileController: Boolean(d.speakOnMobileController),
+      };
+    }
+    state.desks = dSnap.docs.map(parseDeskDoc).sort((a, b) => a.id - b.id);
+    state.tokens = tSnap.docs.map(parseTokenDoc).sort((a, b) => a.tokenNumber - b.tokenNumber || a.id - b.id);
+    cleanupListeners();
+    startListeners();
+    renderDesks();
+    renderAll();
+    syncSettingsForm();
+    setSyncStatus('live');
+    showToast(`Cloud synced · ${state.tokens.length} tokens loaded`);
+  } catch (err) {
+    reportError('Cloud refresh failed', err);
+  } finally {
+    btn.disabled = false;
+    retryBtn.disabled = false;
+    btn.textContent = 'Refresh Sync';
+  }
+}
+
+function parseDeskDoc(docSnap) {
+  const d = docSnap.data();
+  return {
+    id: Number(d.deskId || docSnap.id),
+    name: d.name || `Room ${docSnap.id}`,
+    urduName: d.urduName || '',
+    category: d.category || 'Doctor',
+    defaultFee: d.defaultFee != null ? Number(d.defaultFee) : null,
+  };
+}
+
+function parseTokenDoc(docSnap) {
+  const d = docSnap.data();
+  return {
+    id: Number(d.tokenId || docSnap.id),
+    tokenNumber: Number(d.tokenNumber || 0),
+    patientName: d.patientName || '',
+    category: d.category || 'Doctor',
+    deskId: Number(d.deskId || 1),
+    deskName: d.deskName || 'Room',
+    urduDeskName: d.urduDeskName || '',
+    status: d.status || 'WAITING',
+    feeAmount: Number(d.feeAmount || 0),
+    paymentStatus: d.paymentStatus || 'PAID',
+    paymentMethod: d.paymentMethod || 'NONE',
+    issuedAtMillis: Number(d.issuedAtMillis || Date.now()),
+    calledAtMillis: d.calledAtMillis != null ? Number(d.calledAtMillis) : null,
+    completedAtMillis: d.completedAtMillis != null ? Number(d.completedAtMillis) : null,
+  };
 }
 
 function startListeners() {
@@ -191,53 +335,26 @@ function startListeners() {
           speakOnMobileController: Boolean(d.speakOnMobileController),
         };
       }
+      setSyncStatus('live');
       renderAll();
       syncSettingsForm();
-    }, (err) => showToast(`Settings sync error: ${err.message}`))
+    }, (err) => reportError('Settings sync error', err))
   );
 
   state.unsubs.push(
     onSnapshot(refs.desksCol, (snap) => {
-      state.desks = snap.docs
-        .map((docSnap) => {
-          const d = docSnap.data();
-          return {
-            id: Number(d.deskId || docSnap.id),
-            name: d.name || `Room ${docSnap.id}`,
-            urduName: d.urduName || '',
-            category: d.category || 'Doctor',
-            defaultFee: d.defaultFee != null ? Number(d.defaultFee) : null,
-          };
-        })
-        .sort((a, b) => a.id - b.id);
+      state.desks = snap.docs.map(parseDeskDoc).sort((a, b) => a.id - b.id);
+      setSyncStatus('live');
       renderDesks();
       renderAll();
       updateIssueFeeDefault();
-    }, (err) => showToast(`Rooms sync error: ${err.message}`))
+    }, (err) => reportError('Rooms sync error', err))
   );
 
   state.unsubs.push(
     onSnapshot(refs.tokensCol, (snap) => {
       state.tokens = snap.docs
-        .map((docSnap) => {
-          const d = docSnap.data();
-          return {
-            id: Number(d.tokenId || docSnap.id),
-            tokenNumber: Number(d.tokenNumber || 0),
-            patientName: d.patientName || '',
-            category: d.category || 'Doctor',
-            deskId: Number(d.deskId || 1),
-            deskName: d.deskName || 'Room',
-            urduDeskName: d.urduDeskName || '',
-            status: d.status || 'WAITING',
-            feeAmount: Number(d.feeAmount || 0),
-            paymentStatus: d.paymentStatus || 'PAID',
-            paymentMethod: d.paymentMethod || 'NONE',
-            issuedAtMillis: Number(d.issuedAtMillis || Date.now()),
-            calledAtMillis: d.calledAtMillis != null ? Number(d.calledAtMillis) : null,
-            completedAtMillis: d.completedAtMillis != null ? Number(d.completedAtMillis) : null,
-          };
-        })
+        .map(parseTokenDoc)
         .sort((a, b) => a.tokenNumber - b.tokenNumber || a.id - b.id);
 
       const serving = state.tokens.find((t) => t.status === 'SERVING');
@@ -248,8 +365,9 @@ function startListeners() {
       }
       state.lastServedKey = key;
       state.initialTokensLoaded = true;
+      setSyncStatus('live');
       renderAll();
-    }, (err) => showToast(`Tokens sync error: ${err.message}`))
+    }, (err) => reportError('Tokens sync error', err))
   );
 }
 
@@ -382,11 +500,12 @@ async function issueToken(printAfter = false) {
 
     state.latestSlipTokenId = created.id;
     $('issue-patient-name').value = '';
+    setSyncStatus('live');
     showToast(`Issued Token #${created.tokenNumber} · ${formatPaymentLabel(created)}`);
     renderSlip();
     if (printAfter) printReceipt(created);
   } catch (err) {
-    showToast(`Issue failed: ${err.message}`);
+    reportError('Issue failed', err);
   }
 }
 
@@ -402,51 +521,66 @@ async function callNext() {
 async function callTokenById(tokenId) {
   const target = state.tokens.find((t) => t.id === tokenId);
   if (!target) return;
-  const refs = clinicRefs();
-  const desk = getActiveDesk();
-  const now = Date.now();
-  const current = state.tokens.find((t) => t.status === 'SERVING');
+  try {
+    const refs = clinicRefs();
+    const desk = getActiveDesk();
+    const now = Date.now();
+    const current = state.tokens.find((t) => t.status === 'SERVING');
 
-  const batch = writeBatch(state.db);
-  if (current && current.id !== target.id) {
-    batch.update(refs.tokenDoc(current.id), {
-      status: 'DONE',
-      completedAtMillis: now,
+    const batch = writeBatch(state.db);
+    if (current && current.id !== target.id) {
+      batch.update(refs.tokenDoc(current.id), {
+        status: 'DONE',
+        completedAtMillis: now,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    batch.update(refs.tokenDoc(target.id), {
+      status: 'SERVING',
+      deskId: desk.id,
+      deskName: desk.name.slice(0, 80),
+      urduDeskName: (desk.urduName || '').slice(0, 80),
+      calledAtMillis: now,
+      completedAtMillis: deleteField(),
       updatedAt: serverTimestamp(),
     });
+    await batch.commit();
+    setSyncStatus('live');
+    showToast(`Calling Token #${target.tokenNumber} → ${desk.name}`);
+  } catch (err) {
+    reportError('Call token failed', err);
   }
-  batch.update(refs.tokenDoc(target.id), {
-    status: 'SERVING',
-    deskId: desk.id,
-    deskName: desk.name.slice(0, 80),
-    urduDeskName: (desk.urduName || '').slice(0, 80),
-    calledAtMillis: now,
-    completedAtMillis: deleteField(),
-    updatedAt: serverTimestamp(),
-  });
-  await batch.commit();
-  showToast(`Calling Token #${target.tokenNumber} → ${desk.name}`);
 }
 
 async function callAgain() {
   const current = state.tokens.find((t) => t.status === 'SERVING');
   if (!current) { showToast('No token currently serving'); return; }
-  await updateDoc(clinicRefs().tokenDoc(current.id), {
-    calledAtMillis: Date.now(),
-    updatedAt: serverTimestamp(),
-  });
-  showToast(`Re-calling Token #${current.tokenNumber}`);
+  try {
+    await updateDoc(clinicRefs().tokenDoc(current.id), {
+      calledAtMillis: Date.now(),
+      updatedAt: serverTimestamp(),
+    });
+    setSyncStatus('live');
+    showToast(`Re-calling Token #${current.tokenNumber}`);
+  } catch (err) {
+    reportError('Call again failed', err);
+  }
 }
 
 async function updateCurrentStatus(newStatus) {
   const current = state.tokens.find((t) => t.status === 'SERVING');
   if (!current) return;
-  await updateDoc(clinicRefs().tokenDoc(current.id), {
-    status: newStatus,
-    completedAtMillis: Date.now(),
-    updatedAt: serverTimestamp(),
-  });
-  showToast(`Token #${current.tokenNumber} marked ${newStatus}`);
+  try {
+    await updateDoc(clinicRefs().tokenDoc(current.id), {
+      status: newStatus,
+      completedAtMillis: Date.now(),
+      updatedAt: serverTimestamp(),
+    });
+    setSyncStatus('live');
+    showToast(`Token #${current.tokenNumber} marked ${newStatus}`);
+  } catch (err) {
+    reportError('Status update failed', err);
+  }
 }
 
 async function callSpecificNumber() {
@@ -455,11 +589,15 @@ async function callSpecificNumber() {
   const existing = state.tokens.find((t) => t.tokenNumber === num);
   if (existing) {
     await callTokenById(existing.id);
-  } else {
+    $('specific-token-input').value = '';
+    return;
+  }
+  try {
     const refs = clinicRefs();
     const desk = getActiveDesk();
     const now = Date.now();
     const newId = genId();
+    const settingsSnap = await getDoc(refs.settingsDoc);
     const batch = writeBatch(state.db);
     const current = state.tokens.find((t) => t.status === 'SERVING');
     if (current) {
@@ -482,12 +620,22 @@ async function callSpecificNumber() {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    if (num >= state.settings.nextTokenNumber) {
+    if (!settingsSnap.exists()) {
+      batch.set(refs.settingsDoc, {
+        ...state.settings,
+        nextTokenNumber: Math.max(state.settings.nextTokenNumber, num + 1),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (num >= (Number(settingsSnap.data().nextTokenNumber) || 1)) {
       batch.update(refs.settingsDoc, { nextTokenNumber: num + 1, updatedAt: serverTimestamp() });
     }
     await batch.commit();
+    setSyncStatus('live');
+    showToast(`Calling Token #${num}`);
+    $('specific-token-input').value = '';
+  } catch (err) {
+    reportError('Call specific # failed', err);
   }
-  $('specific-token-input').value = '';
 }
 
 function openPaymentModal(tokenId) {
@@ -508,25 +656,35 @@ async function savePaymentModal() {
   const status = $('modal-status-select').value;
   const fee = status === 'FREE' ? 0 : Math.max(0, Math.min(1000000, Math.round(Number($('modal-fee-input').value || 0))));
   const method = status === 'PAID' ? $('modal-method-select').value : 'NONE';
-  await updateDoc(clinicRefs().tokenDoc(id), {
-    feeAmount: fee,
-    paymentStatus: status,
-    paymentMethod: method,
-    updatedAt: serverTimestamp(),
-  });
-  $('payment-modal').classList.add('hidden');
-  showToast('Payment updated & synced');
+  try {
+    await updateDoc(clinicRefs().tokenDoc(id), {
+      feeAmount: fee,
+      paymentStatus: status,
+      paymentMethod: method,
+      updatedAt: serverTimestamp(),
+    });
+    $('payment-modal').classList.add('hidden');
+    setSyncStatus('live');
+    showToast('Payment updated & synced');
+  } catch (err) {
+    reportError('Payment update failed', err);
+  }
 }
 
 async function quickMarkPaid(tokenId) {
   const t = state.tokens.find((x) => x.id === tokenId);
   if (!t) return;
-  await updateDoc(clinicRefs().tokenDoc(tokenId), {
-    paymentStatus: 'PAID',
-    paymentMethod: t.paymentMethod === 'NONE' ? 'CASH' : t.paymentMethod,
-    updatedAt: serverTimestamp(),
-  });
-  showToast(`Token #${t.tokenNumber} marked Paid (Rs ${t.feeAmount})`);
+  try {
+    await updateDoc(clinicRefs().tokenDoc(tokenId), {
+      paymentStatus: 'PAID',
+      paymentMethod: t.paymentMethod === 'NONE' ? 'CASH' : t.paymentMethod,
+      updatedAt: serverTimestamp(),
+    });
+    setSyncStatus('live');
+    showToast(`Token #${t.tokenNumber} marked Paid (Rs ${t.feeAmount})`);
+  } catch (err) {
+    reportError('Mark paid failed', err);
+  }
 }
 
 function printReceipt(token) {
@@ -673,6 +831,7 @@ function renderAll() {
     : '<div class="empty-msg" style="color:#94A3B8">No previous calls yet</div>';
 
   renderSlip();
+  updateSyncMeta();
 }
 
 function renderDesks() {
@@ -762,6 +921,17 @@ $('google-signin-btn').onclick = async () => {
   }
 };
 $('signout-btn').onclick = () => signOut(state.auth);
+$('force-refresh-btn').onclick = forceRefreshFromServer;
+$('sync-retry-btn').onclick = forceRefreshFromServer;
+$('user-uid').onclick = async () => {
+  if (!state.user?.uid) return;
+  try {
+    await navigator.clipboard.writeText(state.user.uid);
+    showToast('Full Sync Account ID copied');
+  } catch {
+    showToast(`Account ID: ${state.user.uid}`);
+  }
+};
 
 // Nav tabs
 document.querySelectorAll('.nav-item').forEach((btn) => {
@@ -775,7 +945,12 @@ document.querySelectorAll('.nav-item').forEach((btn) => {
 
 // Call controls
 $('active-desk-select').onchange = async (e) => {
-  await updateDoc(clinicRefs().settingsDoc, { activeDeskId: Number(e.target.value), updatedAt: serverTimestamp() });
+  try {
+    await upsertSettings({ activeDeskId: Number(e.target.value) });
+    setSyncStatus('live');
+  } catch (err) {
+    reportError('Change room failed', err);
+  }
 };
 $('call-next-btn').onclick = callNext;
 $('call-again-btn').onclick = callAgain;
@@ -796,18 +971,25 @@ document.querySelectorAll('.seg-btn').forEach((btn) => {
 document.body.addEventListener('click', async (e) => {
   const t = e.target.closest('button, .pay-tag');
   if (!t) return;
-  if (t.dataset.call) await callTokenById(Number(t.dataset.call));
-  else if (t.dataset.noshow) {
-    await updateDoc(clinicRefs().tokenDoc(t.dataset.noshow), { status: 'NO_SHOW', completedAtMillis: Date.now(), updatedAt: serverTimestamp() });
-    showToast('Token marked No-Show');
-  } else if (t.dataset.recall) {
-    await updateDoc(clinicRefs().tokenDoc(t.dataset.recall), { status: 'WAITING', calledAtMillis: deleteField(), completedAtMillis: deleteField(), updatedAt: serverTimestamp() });
-    showToast('Token returned to queue');
-  } else if (t.dataset.markpaid) await quickMarkPaid(Number(t.dataset.markpaid));
-  else if (t.dataset.pay) openPaymentModal(Number(t.dataset.pay));
-  else if (t.dataset.deldesk && confirm('Remove this room?')) {
-    await deleteDoc(clinicRefs().deskDoc(t.dataset.deldesk));
-    showToast('Room removed');
+  try {
+    if (t.dataset.call) await callTokenById(Number(t.dataset.call));
+    else if (t.dataset.noshow) {
+      await updateDoc(clinicRefs().tokenDoc(t.dataset.noshow), { status: 'NO_SHOW', completedAtMillis: Date.now(), updatedAt: serverTimestamp() });
+      setSyncStatus('live');
+      showToast('Token marked No-Show');
+    } else if (t.dataset.recall) {
+      await updateDoc(clinicRefs().tokenDoc(t.dataset.recall), { status: 'WAITING', calledAtMillis: deleteField(), completedAtMillis: deleteField(), updatedAt: serverTimestamp() });
+      setSyncStatus('live');
+      showToast('Token returned to queue');
+    } else if (t.dataset.markpaid) await quickMarkPaid(Number(t.dataset.markpaid));
+    else if (t.dataset.pay) openPaymentModal(Number(t.dataset.pay));
+    else if (t.dataset.deldesk && confirm('Remove this room?')) {
+      await deleteDoc(clinicRefs().deskDoc(t.dataset.deldesk));
+      setSyncStatus('live');
+      showToast('Room removed');
+    }
+  } catch (err) {
+    reportError('Action failed', err);
   }
 });
 
@@ -850,17 +1032,21 @@ $('modal-save-btn').onclick = savePaymentModal;
 // Settings
 $('cfg-voice-speed').oninput = (e) => { $('cfg-speed-label').textContent = `${e.target.value}x`; };
 $('save-settings-btn').onclick = async () => {
-  await updateDoc(clinicRefs().settingsDoc, {
-    clinicName: $('cfg-clinic-name').value.trim().slice(0, 80) || 'My Clinic',
-    defaultDoctorFee: Math.max(0, Math.round(Number($('cfg-fee-doctor').value || 0))),
-    defaultLabFee: Math.max(0, Math.round(Number($('cfg-fee-lab').value || 0))),
-    defaultPharmacyFee: Math.max(0, Math.round(Number($('cfg-fee-pharmacy').value || 0))),
-    voiceLanguage: $('cfg-voice-lang').value,
-    voiceSpeed: Math.min(1.4, Math.max(0.6, Number($('cfg-voice-speed').value || 0.95))),
-    chimeEnabled: $('cfg-chime-enabled').checked,
-    updatedAt: serverTimestamp(),
-  });
-  showToast('Settings saved & synced live');
+  try {
+    await upsertSettings({
+      clinicName: $('cfg-clinic-name').value.trim().slice(0, 80) || 'My Clinic',
+      defaultDoctorFee: Math.max(0, Math.round(Number($('cfg-fee-doctor').value || 0))),
+      defaultLabFee: Math.max(0, Math.round(Number($('cfg-fee-lab').value || 0))),
+      defaultPharmacyFee: Math.max(0, Math.round(Number($('cfg-fee-pharmacy').value || 0))),
+      voiceLanguage: $('cfg-voice-lang').value,
+      voiceSpeed: Math.min(1.4, Math.max(0.6, Number($('cfg-voice-speed').value || 0.95))),
+      chimeEnabled: $('cfg-chime-enabled').checked,
+    });
+    setSyncStatus('live');
+    showToast('Settings saved & synced live');
+  } catch (err) {
+    reportError('Save settings failed', err);
+  }
 };
 $('test-voice-btn').onclick = () => {
   state.audioEnabled = true;
@@ -869,18 +1055,33 @@ $('test-voice-btn').onclick = () => {
 };
 $('reset-counter-only-btn').onclick = async () => {
   if (!confirm('Reset next token counter to #1?')) return;
-  await updateDoc(clinicRefs().settingsDoc, { nextTokenNumber: 1, updatedAt: serverTimestamp() });
-  showToast('Token counter reset to #1');
+  try {
+    await upsertSettings({ nextTokenNumber: 1 });
+    setSyncStatus('live');
+    showToast('Token counter reset to #1');
+  } catch (err) {
+    reportError('Counter reset failed', err);
+  }
 };
 $('reset-all-btn').onclick = async () => {
   if (!confirm('Delete ALL today\'s tokens & reset counter to #1?')) return;
-  const refs = clinicRefs();
-  const snap = await getDocs(refs.tokensCol);
-  const batch = writeBatch(state.db);
-  snap.docs.forEach((d) => batch.delete(d.ref));
-  batch.update(refs.settingsDoc, { nextTokenNumber: 1, updatedAt: serverTimestamp() });
-  await batch.commit();
-  showToast('Queue cleared & counter reset to #1');
+  try {
+    const refs = clinicRefs();
+    const snap = await getDocs(refs.tokensCol);
+    const settingsSnap = await getDoc(refs.settingsDoc);
+    const batch = writeBatch(state.db);
+    snap.docs.forEach((d) => batch.delete(d.ref));
+    if (settingsSnap.exists()) {
+      batch.update(refs.settingsDoc, { nextTokenNumber: 1, updatedAt: serverTimestamp() });
+    } else {
+      batch.set(refs.settingsDoc, { ...state.settings, nextTokenNumber: 1, updatedAt: serverTimestamp() });
+    }
+    await batch.commit();
+    setSyncStatus('live');
+    showToast('Queue cleared & counter reset to #1');
+  } catch (err) {
+    reportError('Queue reset failed', err);
+  }
 };
 $('add-desk-form').onsubmit = async (e) => {
   e.preventDefault();
@@ -896,9 +1097,14 @@ $('add-desk-form').onsubmit = async (e) => {
     updatedAt: serverTimestamp(),
   };
   if (feeRaw !== '') data.defaultFee = Math.max(0, Math.round(Number(feeRaw)));
-  await setDoc(clinicRefs().deskDoc(id), data);
-  $('add-desk-form').reset();
-  showToast(`Room "${name}" added`);
+  try {
+    await setDoc(clinicRefs().deskDoc(id), data);
+    $('add-desk-form').reset();
+    setSyncStatus('live');
+    showToast(`Room "${name}" added`);
+  } catch (err) {
+    reportError('Add room failed', err);
+  }
 };
 
 // TV Controls

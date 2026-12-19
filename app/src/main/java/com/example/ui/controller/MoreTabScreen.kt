@@ -123,6 +123,7 @@ fun MoreTabScreen(
     onOpenTvPairing: () -> Unit,
     onTestAnnouncement: () -> Unit,
     onInstallUrduVoice: (() -> Unit)? = null,
+    onRefreshCloudSync: (() -> Unit)? = null,
     licenseUiState: LicenseUiState? = null,
     onRedeemLicenseKey: ((String) -> Unit)? = null,
     onOpenAdminPanel: (() -> Unit)? = null,
@@ -480,10 +481,30 @@ fun MoreTabScreen(
             // 2b. Cloud Sync & Laptop Web Dashboard Card
             item {
                 val dashboardUrl = "https://ade51-glitch.github.io/Med-query/"
+                val syncErr = state.syncError
+                val badgeBg = when {
+                    !state.isCloudSynced -> AmberSoft
+                    syncErr != null -> Color(0xFFFEE2E2)
+                    state.isSyncHealthy -> EmeraldSoft
+                    else -> AmberSoft
+                }
+                val badgeFg = when {
+                    !state.isCloudSynced -> AmberDark
+                    syncErr != null -> CrimsonNoShow
+                    state.isSyncHealthy -> EmeraldDark
+                    else -> AmberDark
+                }
+                val badgeLabel = when {
+                    !state.isCloudSynced -> "Local Only"
+                    syncErr != null -> "Sync Error"
+                    state.isSyncHealthy -> "Cloud Live"
+                    else -> "Connecting..."
+                }
+                val shortUid = state.cloudOwnerUid.take(8)
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = ClinicalSurface,
-                    border = BorderStroke(1.dp, ClinicalBorder),
+                    border = BorderStroke(1.dp, if (syncErr != null) CrimsonNoShow.copy(alpha = 0.45f) else ClinicalBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -510,31 +531,91 @@ fun MoreTabScreen(
                                     color = InkDark
                                 )
                             }
-                            if (state.isCloudSynced) {
-                                Surface(shape = RoundedCornerShape(50), color = EmeraldSoft) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.CloudDone,
-                                            contentDescription = null,
-                                            tint = EmeraldDark,
-                                            modifier = Modifier.size(14.dp)
+                            Surface(shape = RoundedCornerShape(50), color = badgeBg) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (syncErr != null || !state.isCloudSynced) {
+                                            Icons.Rounded.WarningAmber
+                                        } else {
+                                            Icons.Rounded.CloudDone
+                                        },
+                                        contentDescription = null,
+                                        tint = badgeFg,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = badgeLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = badgeFg
+                                    )
+                                }
+                            }
+                        }
+
+                        if (syncErr != null) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFFFEE2E2),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Cloud sync error: $syncErr",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = CrimsonNoShow,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+
+                        if (state.isCloudSynced && state.cloudOwnerUid.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = ClinicalSurfaceAlt,
+                                border = BorderStroke(1.dp, ClinicalBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Sync Account ID: $shortUid",
+                                            fontFamily = JetBrainsMono,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = InkDark
                                         )
                                         Text(
-                                            text = "Cloud Live",
+                                            text = "${state.allTokens.size} tokens synced · ${if (state.lastSyncedAtMillis != null) "Active" else "Waiting..."}",
                                             style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = EmeraldDark
+                                            color = SlateMuted
                                         )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("Sync Account ID", state.cloudOwnerUid))
+                                            Toast.makeText(context, "Full Account ID copied", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.testTag("copy_sync_uid_button")
+                                    ) {
+                                        Text("Copy ID")
                                     }
                                 }
                             }
                         }
+
                         Text(
-                            text = "Operate tokens, call patients, record payments, and print receipts from any laptop — even when this phone is off. Sign in with the same Google account.",
+                            text = "Match the same Google Email and Sync Account ID on both Phone and Laptop so tokens stay live.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = SlateMuted
                         )
@@ -552,20 +633,40 @@ fun MoreTabScreen(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                             )
                         }
-                        OutlinedButton(
-                            onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("Dashboard URL", dashboardUrl))
-                                Toast.makeText(context, "Dashboard URL copied", Toast.LENGTH_SHORT).show()
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("copy_dashboard_url_button")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Copy Laptop Dashboard Link")
+                            OutlinedButton(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Dashboard URL", dashboardUrl))
+                                    Toast.makeText(context, "Dashboard URL copied", Toast.LENGTH_SHORT).show()
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("copy_dashboard_url_button")
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Copy Link", maxLines = 1)
+                            }
+                            if (state.isCloudSynced && onRefreshCloudSync != null) {
+                                Button(
+                                    onClick = onRefreshCloudSync,
+                                    enabled = !state.isRefreshingCloud,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("force_cloud_sync_button")
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (state.isRefreshingCloud) "Syncing..." else "Sync Now", maxLines = 1)
+                                }
+                            }
                         }
                     }
                 }

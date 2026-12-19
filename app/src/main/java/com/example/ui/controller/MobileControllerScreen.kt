@@ -79,6 +79,7 @@ fun MobileControllerScreen(
     onPlayBellPreview: () -> Unit,
     onTestAnnouncement: () -> Unit,
     onInstallUrduVoice: () -> Unit,
+    onRefreshCloudSync: () -> Unit = {},
     licenseUiState: LicenseUiState? = null,
     onRedeemLicenseKey: ((String) -> Unit)? = null,
     onOpenAdminPanel: (() -> Unit)? = null,
@@ -162,7 +163,8 @@ fun MobileControllerScreen(
                         onOpenTvDisplay = onOpenTvDisplay,
                         onOpenTvPairing = { showTvPairing = true },
                         onOpenDeskPicker = { showDeskPicker = true },
-                        onBellClick = onPlayBellPreview
+                        onBellClick = onPlayBellPreview,
+                        onRetryCloudSync = onRefreshCloudSync
                     )
 
                     ControllerTab.TOKENS -> TokensTabScreen(
@@ -194,6 +196,7 @@ fun MobileControllerScreen(
                         onOpenTvPairing = { showTvPairing = true },
                         onTestAnnouncement = onTestAnnouncement,
                         onInstallUrduVoice = onInstallUrduVoice,
+                        onRefreshCloudSync = onRefreshCloudSync,
                         licenseUiState = licenseUiState,
                         onRedeemLicenseKey = onRedeemLicenseKey,
                         onOpenAdminPanel = onOpenAdminPanel,

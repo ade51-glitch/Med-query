@@ -26,12 +26,15 @@ import com.example.network.ClinicLanServer
 import com.example.network.LanServerStatus
 import com.example.network.LanSyncClient
 import com.example.network.RemoteTvSnapshot
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -64,7 +67,12 @@ data class ClinicQueueUiState(
     val remoteTvSnapshot: RemoteTvSnapshot? = null,
     val isTvFullscreen: Boolean = false,
     val snackbarMessage: String? = null,
-    val isCloudSynced: Boolean = false
+    val isCloudSynced: Boolean = false,
+    val isSyncHealthy: Boolean = false,
+    val syncError: String? = null,
+    val cloudOwnerUid: String = "",
+    val lastSyncedAtMillis: Long? = null,
+    val isRefreshingCloud: Boolean = false
 ) {
     val allTokens: List<TokenItem>
         get() = buildList {
@@ -121,6 +129,10 @@ class QueueViewModel(
     private val readyLanAnnouncementEvent = MutableStateFlow<CallAnnouncementEvent?>(null)
     private val snackbarMessage = MutableStateFlow<String?>(null)
     private val isSeeded = MutableStateFlow(false)
+    private val isRefreshingCloud = MutableStateFlow(false)
+    private val localFlowError = MutableStateFlow<String?>(null)
+
+    private val cloudRepo: FirestoreQueueRepository? = repository as? FirestoreQueueRepository
 
     private val tickerFlow = flow {
         while (true) {
@@ -152,12 +164,46 @@ class QueueViewModel(
     )
 
     private val coreDataFlow = combine(
-        repository.tokensFlow,
-        repository.desksFlow,
-        repository.settingsFlow,
+        repository.tokensFlow.catch { err ->
+            if (err is CancellationException) throw err
+            localFlowError.value = err.message ?: "Tokens sync interrupted"
+            emit(emptyList())
+        },
+        repository.desksFlow.catch { err ->
+            if (err is CancellationException) throw err
+            localFlowError.value = err.message ?: "Rooms sync interrupted"
+            emit(emptyList())
+        },
+        repository.settingsFlow.catch { err ->
+            if (err is CancellationException) throw err
+            localFlowError.value = err.message ?: "Settings sync interrupted"
+            emit(ClinicSettings())
+        },
         isSeeded
     ) { tokens, desks, settings, seeded ->
         CoreData(tokens, desks, settings, seeded)
+    }
+
+    private data class SyncMetaState(
+        val isHealthy: Boolean,
+        val error: String?,
+        val lastSyncedAt: Long?,
+        val isRefreshing: Boolean
+    )
+
+    private val syncMetaFlow = combine(
+        cloudRepo?.isSyncHealthy ?: flowOf(false),
+        cloudRepo?.syncError ?: flowOf(null),
+        cloudRepo?.lastSyncedAtMillis ?: flowOf(null),
+        isRefreshingCloud,
+        localFlowError
+    ) { healthy, cloudErr, lastSync, refreshing, flowErr ->
+        SyncMetaState(
+            isHealthy = healthy && flowErr == null,
+            error = cloudErr ?: flowErr,
+            lastSyncedAt = lastSync,
+            isRefreshing = refreshing
+        )
     }
 
     private val networkAndVoiceFlow = combine(
@@ -205,8 +251,9 @@ class QueueViewModel(
     val uiState: StateFlow<ClinicQueueUiState> = combine(
         coreDataFlow,
         controlStateFlow,
+        syncMetaFlow,
         tickerFlow
-    ) { core, ctrl, now ->
+    ) { core, ctrl, syncMeta, now ->
         val activeDesk = core.desks.firstOrNull { it.id == core.settings.activeDeskId }
             ?: core.desks.firstOrNull()
             ?: DeskRoom(
@@ -259,7 +306,12 @@ class QueueViewModel(
             remoteTvSnapshot = ctrl.remoteSnapshot,
             isTvFullscreen = ctrl.tvFullscreen,
             snackbarMessage = ctrl.message,
-            isCloudSynced = repository is FirestoreQueueRepository
+            isCloudSynced = cloudRepo != null,
+            isSyncHealthy = syncMeta.isHealthy,
+            syncError = syncMeta.error,
+            cloudOwnerUid = cloudRepo?.ownerUid.orEmpty(),
+            lastSyncedAtMillis = syncMeta.lastSyncedAt,
+            isRefreshingCloud = syncMeta.isRefreshing
         )
     }.stateIn(
         scope = viewModelScope,
@@ -363,8 +415,39 @@ class QueueViewModel(
         filterByActiveDesk.value = !filterByActiveDesk.value
     }
 
-    fun callNext() {
+    private fun runCloudAction(block: suspend () -> Unit) {
         viewModelScope.launch {
+            try {
+                block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                snackbarMessage.value = "Sync error: ${e.message ?: "Unable to save to cloud"}"
+            }
+        }
+    }
+
+    fun refreshCloudSync() {
+        val repo = cloudRepo ?: return
+        if (isRefreshingCloud.value) return
+        viewModelScope.launch {
+            isRefreshingCloud.value = true
+            localFlowError.value = null
+            try {
+                val count = repo.forceRefreshFromServer(initialClinicName)
+                snackbarMessage.value = "Cloud synced · $count tokens loaded"
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                snackbarMessage.value = "Cloud refresh failed: ${e.message ?: "Check internet"}"
+            } finally {
+                isRefreshingCloud.value = false
+            }
+        }
+    }
+
+    fun callNext() {
+        runCloudAction {
             val called = repository.callNextToken(filterByActiveDesk.value)
             if (called == null) {
                 snackbarMessage.value = "No waiting tokens left in queue"
@@ -373,7 +456,7 @@ class QueueViewModel(
     }
 
     fun callAgain() {
-        viewModelScope.launch {
+        runCloudAction {
             if (uiState.value.currentServing == null) {
                 snackbarMessage.value = "No token currently at desk"
             } else {
@@ -383,7 +466,7 @@ class QueueViewModel(
     }
 
     fun markDone() {
-        viewModelScope.launch {
+        runCloudAction {
             if (uiState.value.currentServing != null) {
                 val num = uiState.value.currentServing?.tokenNumber
                 repository.markCurrentDone()
@@ -393,7 +476,7 @@ class QueueViewModel(
     }
 
     fun markNoShow() {
-        viewModelScope.launch {
+        runCloudAction {
             if (uiState.value.currentServing != null) {
                 val num = uiState.value.currentServing?.tokenNumber
                 repository.markCurrentNoShow()
@@ -408,26 +491,26 @@ class QueueViewModel(
             snackbarMessage.value = "Enter a valid token number"
             return
         }
-        viewModelScope.launch {
+        runCloudAction {
             repository.callSpecificNumber(number)
         }
     }
 
     fun callTokenById(tokenId: Long) {
-        viewModelScope.launch {
+        runCloudAction {
             repository.callTokenById(tokenId)
         }
     }
 
     fun recallTokenToQueue(tokenId: Long) {
-        viewModelScope.launch {
+        runCloudAction {
             repository.recallTokenToQueue(tokenId)
             snackbarMessage.value = "Token returned to waiting queue"
         }
     }
 
     fun markTokenNoShow(tokenId: Long) {
-        viewModelScope.launch {
+        runCloudAction {
             repository.markTokenNoShow(tokenId)
             snackbarMessage.value = "Token moved to No-Show"
         }
@@ -441,7 +524,7 @@ class QueueViewModel(
         paymentStatus: PaymentStatus = PaymentStatus.PAID,
         paymentMethod: PaymentMethod = PaymentMethod.CASH
     ) {
-        viewModelScope.launch {
+        runCloudAction {
             val created = repository.issueNewToken(
                 category = category,
                 desk = desk,
@@ -466,7 +549,7 @@ class QueueViewModel(
         paymentStatus: PaymentStatus,
         paymentMethod: PaymentMethod
     ) {
-        viewModelScope.launch {
+        runCloudAction {
             repository.updateTokenPayment(tokenId, feeAmount, paymentStatus, paymentMethod)
             snackbarMessage.value = when (paymentStatus) {
                 PaymentStatus.PAID -> "Payment marked Paid (Rs $feeAmount · ${paymentMethod.label})"
@@ -477,7 +560,7 @@ class QueueViewModel(
     }
 
     fun resetDailyCounter(clearExistingTokens: Boolean) {
-        viewModelScope.launch {
+        runCloudAction {
             repository.resetDailyCounter(clearExistingTokens)
             if (clearExistingTokens) {
                 latestIssuedTokenId.value = null
@@ -491,27 +574,27 @@ class QueueViewModel(
     }
 
     fun setActiveDesk(deskId: Long) {
-        viewModelScope.launch {
+        runCloudAction {
             repository.setActiveDesk(deskId)
         }
     }
 
     fun addDesk(name: String, urduName: String, category: ServiceCategory) {
-        viewModelScope.launch {
+        runCloudAction {
             repository.addDesk(name, urduName, category)
             snackbarMessage.value = "Added room \"$name\""
         }
     }
 
     fun updateDesk(desk: DeskRoom) {
-        viewModelScope.launch {
+        runCloudAction {
             repository.updateDesk(desk)
             snackbarMessage.value = "Updated \"${desk.name}\""
         }
     }
 
     fun deleteDesk(deskId: Long) {
-        viewModelScope.launch {
+        runCloudAction {
             if (uiState.value.desks.size <= 1) {
                 snackbarMessage.value = "At least one active room is required"
             } else {
@@ -522,39 +605,39 @@ class QueueViewModel(
     }
 
     fun updateClinicName(name: String) {
-        viewModelScope.launch {
+        runCloudAction {
             repository.updateClinicName(name)
             snackbarMessage.value = "Clinic name updated"
         }
     }
 
     fun updateDefaultFees(doctorFee: Int, labFee: Int, pharmacyFee: Int) {
-        viewModelScope.launch {
+        runCloudAction {
             repository.updateDefaultFees(doctorFee, labFee, pharmacyFee)
             snackbarMessage.value = "Default consultation fees saved & synced"
         }
     }
 
     fun updateVoiceLanguage(language: VoiceLanguage) {
-        viewModelScope.launch {
+        runCloudAction {
             repository.updateVoiceLanguage(language)
         }
     }
 
     fun updateVoiceSpeed(speed: Float) {
-        viewModelScope.launch {
+        runCloudAction {
             repository.updateVoiceSpeed(speed)
         }
     }
 
     fun updateChimeEnabled(enabled: Boolean) {
-        viewModelScope.launch {
+        runCloudAction {
             repository.updateChimeEnabled(enabled)
         }
     }
 
     fun updateSpeakOnMobileController(enabled: Boolean) {
-        viewModelScope.launch {
+        runCloudAction {
             repository.updateSpeakOnMobileController(enabled)
         }
     }

@@ -54,7 +54,7 @@
         <div class="brand-mark sm">CQ</div>
         <div>
           <div id="sidebar-clinic-name" class="sidebar-clinic">My Clinic</div>
-          <div class="sync-pill"><span class="dot"></span> Live Cloud Sync</div>
+          <div id="sync-pill" class="sync-pill connecting"><span class="dot"></span> <span id="sync-pill-text">Connecting...</span></div>
         </div>
       </div>
 
@@ -68,6 +68,9 @@
 
       <div class="sidebar-footer">
         <div id="user-email" class="user-email">—</div>
+        <div id="user-uid" class="user-uid mono" title="Click to copy full Sync Account ID">ID: —</div>
+        <div id="sync-meta" class="sync-meta">0 tokens · waiting...</div>
+        <button id="force-refresh-btn" class="btn btn-outline full-width" type="button">Refresh Sync</button>
         <button id="signout-btn" class="btn btn-outline full-width" type="button">Sign Out</button>
       </div>
     </aside>
@@ -94,6 +97,11 @@
           </div>
         </div>
       </header>
+
+      <div id="sync-error-banner" class="sync-error-bar hidden" role="alert">
+        <span id="sync-error-text">Sync error</span>
+        <button id="sync-retry-btn" class="btn btn-outline" type="button">Retry</button>
+      </div>
 
       <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 

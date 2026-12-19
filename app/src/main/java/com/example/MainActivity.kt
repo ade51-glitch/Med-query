@@ -424,6 +424,7 @@ private fun ControllerHost(
         onPlayBellPreview = viewModel::playBellPreview,
         onTestAnnouncement = viewModel::testAnnouncement,
         onInstallUrduVoice = { viewModel.openInstallUrduVoice(context) },
+        onRefreshCloudSync = viewModel::refreshCloudSync,
         licenseUiState = licenseUiState,
         onRedeemLicenseKey = onRedeemLicenseKey,
         onOpenAdminPanel = onOpenAdminPanel,

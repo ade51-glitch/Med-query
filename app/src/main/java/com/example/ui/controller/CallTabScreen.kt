@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -109,6 +110,7 @@ fun CallTabScreen(
     onOpenTvPairing: () -> Unit,
     onOpenDeskPicker: () -> Unit,
     onBellClick: () -> Unit,
+    onRetryCloudSync: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var manualNumberInput by remember { mutableStateOf("") }
@@ -171,6 +173,54 @@ fun CallTabScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Persistent Cloud Sync Error Banner (only visible when an error occurs)
+            if (state.syncError != null) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFFFEE2E2),
+                        border = BorderStroke(1.dp, CrimsonNoShow.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("call_sync_error_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = "Sync error",
+                                tint = CrimsonNoShow,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Sync error: ${state.syncError}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = CrimsonNoShow,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = onRetryCloudSync,
+                                enabled = !state.isRefreshingCloud,
+                                modifier = Modifier.testTag("call_retry_sync_button")
+                            ) {
+                                Text(
+                                    text = if (state.isRefreshingCloud) "..." else "Retry",
+                                    color = CrimsonNoShow,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Active Desk Bar (matches video: Room name + Doctor subtitle on left, Change desk on right)
             item {
                 Row(
