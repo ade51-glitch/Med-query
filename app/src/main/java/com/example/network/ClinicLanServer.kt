@@ -454,14 +454,14 @@ class ClinicLanServer(private val context: Context) {
                   gap: 14px;
                   background: rgba(10, 19, 44, 0.58);
                   border: 1px solid rgba(36, 63, 126, 0.8);
-                  border-left: 6px solid #3B82F6;
+                  border-left: 6px solid #2E93CF;
                   border-radius: 14px;
                   padding: 14px 18px;
                   font-size: 22px;
                   font-weight: 700;
                 }
                 .last-num { font-size: 26px; min-width: 44px; font-variant-numeric: tabular-nums; }
-                .last-arrow { color: #38BDF8; }
+                .last-arrow { color: #5BB5E8; }
                 .last-room { color: #CBD5E1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
                 .footer-row { display: flex; justify-content: flex-end; align-items: center; gap: 12px; }
                 .waiting-pill {

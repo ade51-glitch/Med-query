@@ -679,8 +679,8 @@ object AccountingCalculator {
 <title>${escapeHtml(clinicName)} - Financial Report</title>
 <style>
   body { font-family: Arial, sans-serif; color: #0F172A; margin: 22px; font-size: 12px; }
-  h1 { margin: 0; font-size: 20px; color: #1E2952; }
-  h3 { margin: 16px 0 8px; font-size: 13px; color: #1E2952; border-bottom: 1px solid #CBD5E1; padding-bottom: 4px; }
+  h1 { margin: 0; font-size: 20px; color: #165A8A; }
+  h3 { margin: 16px 0 8px; font-size: 13px; color: #165A8A; border-bottom: 1px solid #CBD5E1; padding-bottom: 4px; }
   .sub { color: #64748B; font-size: 11px; margin-top: 3px; }
   .kpis { display: table; width: 100%; border-collapse: separate; border-spacing: 8px; margin: 12px -8px; }
   .kpi { display: table-cell; border: 1px solid #CBD5E1; border-radius: 6px; padding: 10px; background: #F8FAFC; }
@@ -688,7 +688,7 @@ object AccountingCalculator {
   .kpi .val { font-size: 16px; font-weight: bold; margin-top: 4px; color: #0F172A; }
   table { width: 100%; border-collapse: collapse; margin-top: 6px; }
   th, td { border: 1px solid #CBD5E1; padding: 6px 8px; text-align: left; }
-  th { background: #EEF2F9; font-size: 11px; color: #1E2952; }
+  th { background: #E8F4FC; font-size: 11px; color: #165A8A; }
   .num { text-align: right; font-family: monospace; }
   .muted { color: #64748B; }
 </style>

@@ -1,17 +1,17 @@
 :root {
-  --indigo: #1E2952;
-  --blue: #2563EB;
-  --blue-soft: #EFF6FF;
+  --indigo: #165A8A;
+  --blue: #2E93CF;
+  --blue-soft: #E8F4FC;
   --emerald: #059669;
   --emerald-soft: #ECFDF5;
   --amber: #D97706;
   --amber-soft: #FFFBEB;
   --crimson: #DC2626;
   --crimson-soft: #FEF2F2;
-  --bg: #F4F6FA;
+  --bg: #F2F7FB;
   --surface: #FFFFFF;
-  --surface-alt: #F8FAFC;
-  --border: #E2E8F0;
+  --surface-alt: #EBF3F9;
+  --border: #DCE8F2;
   --ink: #0F172A;
   --muted: #64748B;
   --radius: 16px;
@@ -38,7 +38,7 @@ body {
   display: grid;
   place-items: center;
   padding: 24px;
-  background: linear-gradient(135deg, #0F172A 0%, #1E2952 55%, #1D4ED8 100%);
+  background: linear-gradient(135deg, #0D3B5E 0%, #165A8A 50%, #2E93CF 100%);
 }
 
 .auth-card {
@@ -65,6 +65,41 @@ body {
 .brand-sub { color: var(--muted); font-size: 13px; }
 .auth-desc { margin: 0; color: #334155; font-size: 14px; line-height: 1.55; }
 .auth-footer { display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); text-align: center; }
+
+/* Creator / ML Med Lab Branding Badge */
+.maker-badge {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  background: #FFFFFF;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 10px 14px;
+}
+.maker-badge.sidebar-maker {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 12px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+}
+.maker-label {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.maker-logo {
+  max-width: 100%;
+  height: 36px;
+  object-fit: contain;
+  display: block;
+}
+.maker-badge.sidebar-maker .maker-logo {
+  height: 28px;
+}
 
 .notice-card {
   background: var(--amber-soft);
@@ -230,7 +265,7 @@ body {
   font-size: 14px; font-family: inherit; color: var(--ink); background: var(--surface);
   outline: none;
 }
-.field-input:focus, .desk-select:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
+.field-input:focus, .desk-select:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(46, 147, 207, 0.16); }
 .form-stack { display: flex; flex-direction: column; gap: 14px; }
 .field-group { display: flex; flex-direction: column; gap: 6px; }
 .field-group label { font-size: 12px; font-weight: 700; color: #334155; }
@@ -308,7 +343,7 @@ body {
 
 .net-callout {
   display: flex; justify-content: space-between; align-items: center;
-  background: var(--blue-soft); border: 1px solid #BFDBFE; color: var(--indigo);
+  background: var(--blue-soft); border: 1px solid #B7DDF3; color: var(--indigo);
   padding: 9px 12px; border-radius: 10px; font-size: 13px; font-weight: 700;
 }
 .hint-inline { color: var(--amber); font-weight: 700; margin-left: 6px; }
@@ -334,12 +369,12 @@ body {
 .kpi-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 14px 16px; }
 .kpi-card.emerald { background: var(--emerald-soft); border-color: #A7F3D0; }
 .kpi-card.amber { background: var(--amber-soft); border-color: #FDE68A; }
-.kpi-card.indigo { background: var(--blue-soft); border-color: #BFDBFE; }
+.kpi-card.indigo { background: var(--blue-soft); border-color: #B7DDF3; }
 .kpi-card.crimson { background: var(--crimson-soft); border-color: #FECACA; }
 .kpi-label { font-size: 11px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
 .kpi-card.emerald .kpi-label, .kpi-card.emerald .kpi-val { color: #065F46; }
 .kpi-card.amber .kpi-label, .kpi-card.amber .kpi-val { color: #92400E; }
-.kpi-card.indigo .kpi-label, .kpi-card.indigo .kpi-val { color: #1E3A8A; }
+.kpi-card.indigo .kpi-label, .kpi-card.indigo .kpi-val { color: #165A8A; }
 .kpi-card.crimson .kpi-label, .kpi-card.crimson .kpi-val { color: #991B1B; }
 .kpi-val { font-size: 22px; font-weight: 700; margin-top: 4px; }
 .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 2px; font-weight: 600; }
@@ -402,7 +437,7 @@ body {
   border-radius: 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px;
   transition: transform 0.25s, box-shadow 0.25s;
 }
-.tv-now.flash { box-shadow: 0 0 0 6px #3B82F6, 0 0 60px rgba(59,130,246,0.55); transform: scale(1.015); }
+.tv-now.flash { box-shadow: 0 0 0 6px #2E93CF, 0 0 60px rgba(46,147,207,0.55); transform: scale(1.015); }
 .tv-label { font-size: 18px; letter-spacing: 1.5px; color: #93C5FD; font-weight: 700; }
 .tv-big-num { font-family: 'Space Grotesk', sans-serif; font-size: 160px; font-weight: 700; line-height: 1.02; margin: 10px 0; color: #fff; }
 .tv-room { font-size: 32px; font-weight: 700; color: #FDE68A; }
@@ -415,7 +450,7 @@ body {
   display: flex; justify-content: space-between; align-items: center; font-size: 18px; font-weight: 700;
 }
 .tv-waiting-box {
-  background: #1D4ED8; border-radius: 16px; padding: 16px 20px;
+  background: #2E93CF; border-radius: 16px; padding: 16px 20px;
   display: flex; justify-content: space-between; align-items: center; font-size: 18px; font-weight: 700;
 }
 .tv-waiting-box strong { font-size: 32px; }

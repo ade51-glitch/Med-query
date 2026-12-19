@@ -1,6 +1,7 @@
 package com.example.ui.controller
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -75,12 +76,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
+import com.example.R
 import com.example.data.model.DeskRoom
 import com.example.data.model.LicenseAccessState
 import com.example.data.model.LicenseStatus
@@ -1094,6 +1099,47 @@ fun MoreTabScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("Test Chime & Voice Announcement")
                         }
+                    }
+                }
+            }
+
+            item {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.White,
+                    border = BorderStroke(1.dp, ClinicalBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("more_creator_branding_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "CREATED & DEVELOPED BY",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.1.sp,
+                            color = SlateMuted
+                        )
+                        Image(
+                            painter = painterResource(id = R.drawable.brand_logo_medlab),
+                            contentDescription = "ML Med Lab — Medical Laboratory",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth(0.75f)
+                                .height(50.dp)
+                        )
+                        Text(
+                            text = "ML Med Lab · Because We Care",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = SlateMuted
+                        )
                     }
                 }
             }

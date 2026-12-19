@@ -2,16 +2,16 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Clinical Royal Blue & Indigo Mobile Controller Palette
-val DeepIndigo = Color(0xFF1E23B8)
-val RoyalBlue = Color(0xFF2B2AE8)
-val RoyalBlueBright = Color(0xFF4444F5)
-val RoyalBlueSoft = Color(0xFFEAEBFF)
+// ML Med Lab (#2E93CF) Medical Blue Mobile Controller Palette
+val DeepIndigo = Color(0xFF165A8A)
+val RoyalBlue = Color(0xFF2E93CF)
+val RoyalBlueBright = Color(0xFF4DA8DE)
+val RoyalBlueSoft = Color(0xFFE8F4FC)
 
-val ClinicalCanvas = Color(0xFFF4F6FB)
+val ClinicalCanvas = Color(0xFFF2F7FB)
 val ClinicalSurface = Color(0xFFFFFFFF)
-val ClinicalSurfaceAlt = Color(0xFFEEF2F9)
-val ClinicalBorder = Color(0xFFE2E8F0)
+val ClinicalSurfaceAlt = Color(0xFFEBF3F9)
+val ClinicalBorder = Color(0xFFDCE8F2)
 
 val InkDark = Color(0xFF0F172A)
 val SlateBody = Color(0xFF334155)
@@ -40,8 +40,8 @@ object TvColors {
     val NavyMid = Color(0xFF11224E)
     val CardSurface = Color(0xFF162B5E)
     val CardBorder = Color(0xFF243F7E)
-    val AccentBlue = Color(0xFF3B82F6)
-    val AccentCyan = Color(0xFF38BDF8)
+    val AccentBlue = Color(0xFF2E93CF)
+    val AccentCyan = Color(0xFF5BB5E8)
     val GoldHeader = Color(0xFFF5B041)
     val GoldGlow = Color(0xFFFDE68A)
     val TextPrimary = Color(0xFFFFFFFF)

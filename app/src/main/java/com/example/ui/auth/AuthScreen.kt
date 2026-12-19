@@ -1,6 +1,7 @@
 package com.example.ui.auth
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,10 +41,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.ui.theme.ClinicalBorder
 import com.example.ui.theme.ClinicalCanvas
 import com.example.ui.theme.ClinicalSurface
@@ -250,6 +255,40 @@ fun AuthScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = SlateMuted,
                         textAlign = TextAlign.Center
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.White,
+                border = BorderStroke(1.dp, ClinicalBorder),
+                shadowElevation = 2.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("auth_creator_branding")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "CREATED & DEVELOPED BY",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.1.sp,
+                        color = SlateMuted
+                    )
+                    Image(
+                        painter = painterResource(id = R.drawable.brand_logo_medlab),
+                        contentDescription = "ML Med Lab — Medical Laboratory",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth(0.72f)
+                            .height(48.dp)
                     )
                 }
             }

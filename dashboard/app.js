@@ -1566,8 +1566,8 @@ function printFinancialReport() {
     <title>${escapeHtml(state.settings.clinicName)} - Financial Report</title>
     <style>
       body{font-family:Arial,sans-serif;color:#0F172A;margin:24px;font-size:12px}
-      h1{margin:0;font-size:20px;color:#1E2952}
-      h3{margin:18px 0 8px;font-size:13px;color:#1E2952;border-bottom:1px solid #CBD5E1;padding-bottom:4px}
+      h1{margin:0;font-size:20px;color:#165A8A}
+      h3{margin:18px 0 8px;font-size:13px;color:#165A8A;border-bottom:1px solid #CBD5E1;padding-bottom:4px}
       .sub{color:#64748B;font-size:11px;margin-top:3px}
       .kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin:14px 0}
       .kpi{border:1px solid #CBD5E1;border-radius:6px;padding:10px;background:#F8FAFC}
@@ -1575,7 +1575,7 @@ function printFinancialReport() {
       .kpi .val{font-size:15px;font-weight:bold;margin-top:4px}
       table{width:100%;border-collapse:collapse;margin-top:6px}
       th,td{border:1px solid #CBD5E1;padding:6px 8px;text-align:left}
-      th{background:#EEF2F9;font-size:11px;color:#1E2952}
+      th{background:#E8F4FC;font-size:11px;color:#165A8A}
       .num{text-align:right;font-family:monospace}
       .muted{color:#64748B}
     </style></head>
@@ -1695,7 +1695,7 @@ function renderAll() {
     $('serving-number').textContent = `#${serving.tokenNumber}`;
     $('serving-meta').textContent = serving.patientName ? `${serving.deskName} · ${serving.patientName}` : serving.deskName;
     $('serving-payment').textContent = formatPaymentLabel(serving);
-    $('serving-payment').style.color = serving.paymentStatus === 'PAID' ? '#059669' : serving.paymentStatus === 'REFUNDED' ? '#DC2626' : (serving.paymentStatus === 'PENDING' || serving.paymentStatus === 'PARTIAL') ? '#D97706' : '#2563EB';
+    $('serving-payment').style.color = serving.paymentStatus === 'PAID' ? '#059669' : serving.paymentStatus === 'REFUNDED' ? '#DC2626' : (serving.paymentStatus === 'PENDING' || serving.paymentStatus === 'PARTIAL') ? '#D97706' : '#2E93CF';
   } else {
     $('serving-number').textContent = '—';
     $('serving-meta').textContent = 'No patient currently at desk';
@@ -1852,7 +1852,7 @@ function renderSlip() {
   $('slip-preview').innerHTML = `
     <div class="slip-clinic">${escapeHtml(state.settings.clinicName)}</div>
     <div class="slip-big">#${token.tokenNumber}</div>
-    ${token.patientName ? `<div style="font-weight:700;color:#2563EB">${escapeHtml(token.patientName)}</div>` : ''}
+    ${token.patientName ? `<div style="font-weight:700;color:#2E93CF">${escapeHtml(token.patientName)}</div>` : ''}
     <div style="font-weight:700;margin-top:4px">${escapeHtml(token.deskName)}</div>
     <div class="q-sub">${escapeHtml(token.category)} · ${formatTime(token.issuedAtMillis)}</div>
     <div class="slip-pay-badge">${escapeHtml(formatPaymentLabel(token))}</div>

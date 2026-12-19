@@ -89,7 +89,7 @@ fun CategoryBadge(
 ) {
     val (bg, fg, icon) = when (category) {
         ServiceCategory.DOCTOR -> Triple(
-            if (darkMode) Color(0xFF1D4ED8).copy(alpha = 0.35f) else RoyalBlueSoft,
+            if (darkMode) RoyalBlue.copy(alpha = 0.35f) else RoyalBlueSoft,
             if (darkMode) Color(0xFF93C5FD) else DeepIndigo,
             Icons.Rounded.LocalHospital
         )

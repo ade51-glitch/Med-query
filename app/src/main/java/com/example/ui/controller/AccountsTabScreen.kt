@@ -201,7 +201,7 @@ fun AccountsTabScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
-                    Brush.verticalGradient(listOf(DeepIndigo, Color(0xFF1E3A8A)))
+                    Brush.verticalGradient(listOf(DeepIndigo, RoyalBlue))
                 )
                 .statusBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 14.dp)
