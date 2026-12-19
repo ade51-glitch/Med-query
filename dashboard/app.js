@@ -633,6 +633,9 @@ function parseTokenDoc(docSnap) {
     id: Number(d.tokenId || docSnap.id),
     tokenNumber: Number(d.tokenNumber || 0),
     patientName: d.patientName || '',
+    patientAge: d.patientAge || '',
+    patientGender: d.patientGender || '',
+    patientPhone: d.patientPhone || '',
     category: d.category || 'Doctor',
     deskId: Number(d.deskId || 1),
     deskName: d.deskName || 'Room',
@@ -652,6 +655,14 @@ function parseTokenDoc(docSnap) {
     calledAtMillis: d.calledAtMillis != null ? Number(d.calledAtMillis) : null,
     completedAtMillis: d.completedAtMillis != null ? Number(d.completedAtMillis) : null,
   };
+}
+
+function formatPatientAgeGender(t) {
+  if (!t) return '';
+  const rawAge = String(t.patientAge || '').trim();
+  const agePart = rawAge && /^\d+$/.test(rawAge) ? `${rawAge} yrs` : rawAge;
+  const genderPart = String(t.patientGender || '').trim();
+  return [agePart, genderPart].filter(Boolean).join(' / ');
 }
 
 function parseExpenseDoc(docSnap) {
@@ -984,6 +995,10 @@ async function issueToken(printAfter = false) {
   const deskId = Number($('issue-desk-select').value || getActiveDesk().id);
   const desk = state.desks.find((d) => d.id === deskId) || getActiveDesk();
   const patientName = $('issue-patient-name').value.trim().slice(0, 100);
+  const patientAge = ($('issue-patient-age')?.value || '').trim().slice(0, 20);
+  const rawGender = ($('issue-patient-gender')?.value || '').trim();
+  const patientGender = ['Male', 'Female', 'Other'].includes(rawGender) ? rawGender : '';
+  const patientPhone = ($('issue-patient-phone')?.value || '').trim().slice(0, 24);
   const origInput = Number($('issue-fee-input').value || 0);
   const discInput = Number($('issue-discount-input').value || 0);
   const discReason = $('issue-discount-reason').value.trim();
@@ -1010,6 +1025,9 @@ async function issueToken(printAfter = false) {
         tokenId: newId,
         tokenNumber: nextNum,
         patientName,
+        patientAge,
+        patientGender,
+        patientPhone,
         category: state.issueCategory,
         deskId: desk.id,
         deskName: desk.name.slice(0, 80),
@@ -1040,6 +1058,9 @@ async function issueToken(printAfter = false) {
 
     state.latestSlipTokenId = created.id;
     $('issue-patient-name').value = '';
+    if ($('issue-patient-age')) $('issue-patient-age').value = '';
+    if ($('issue-patient-gender')) $('issue-patient-gender').value = '';
+    if ($('issue-patient-phone')) $('issue-patient-phone').value = '';
     $('issue-discount-input').value = '0';
     $('issue-discount-reason').value = '';
     $('issue-paid-now-input').value = '0';
@@ -1489,6 +1510,8 @@ function printReceipt(token) {
     <hr/><div style="font-size:12px;color:#555">TOKEN NUMBER</div>
     <div class="big">#${token.tokenNumber}</div>
     ${token.patientName ? `<div style="font-size:15px;font-weight:700">${escapeHtml(token.patientName)}</div>` : ''}
+    ${formatPatientAgeGender(token) ? `<div class="meta">${escapeHtml(formatPatientAgeGender(token))}</div>` : ''}
+    ${token.patientPhone ? `<div class="meta">Tel: ${escapeHtml(token.patientPhone)}</div>` : ''}
     <div style="font-size:15px;font-weight:700;margin-top:6px">${escapeHtml(token.deskName)}</div>
     <div style="font-size:12px;color:#555">${escapeHtml(token.category)}</div>
     <div class="pay">${escapeHtml(payText)}</div>
@@ -1535,9 +1558,9 @@ function exportPaymentsCsv() {
     ].join(',')),
     '',
     'TOKENS & PAYMENTS LEDGER',
-    'Token #,Patient,Category,Room,Queue Status,Original Fee,Discount,Discount Reason,Net Fee,Paid,Due,Refund,Refund Reason,Payment Status,Method,Issued At',
+    'Token #,Patient,Age,Gender,Phone,Category,Room,Queue Status,Original Fee,Discount,Discount Reason,Net Fee,Paid,Due,Refund,Refund Reason,Payment Status,Method,Issued At',
     ...tokens.map((t) => [
-      t.tokenNumber, csvCell(t.patientName), csvCell(t.category), csvCell(t.deskName), t.status,
+      t.tokenNumber, csvCell(t.patientName), csvCell(t.patientAge), csvCell(t.patientGender), csvCell(t.patientPhone), csvCell(t.category), csvCell(t.deskName), t.status,
       getEffectiveOriginalFee(t), t.discountAmount || 0, csvCell(t.discountReason), t.feeAmount,
       getEffectivePaid(t), getDueAmount(t), getEffectiveRefund(t), csvCell(t.refundReason),
       t.paymentStatus, t.paymentMethod, csvCell(new Date(t.issuedAtMillis).toISOString()),
@@ -1743,8 +1766,12 @@ function renderAll() {
 
   // Serving card
   if (serving) {
+    const servingMetaParts = [serving.deskName];
+    if (serving.patientName) servingMetaParts.push(serving.patientName);
+    const ag = formatPatientAgeGender(serving);
+    if (ag) servingMetaParts.push(ag);
     $('serving-number').textContent = `#${serving.tokenNumber}`;
-    $('serving-meta').textContent = serving.patientName ? `${serving.deskName} · ${serving.patientName}` : serving.deskName;
+    $('serving-meta').textContent = servingMetaParts.join(' · ');
     $('serving-payment').textContent = formatPaymentLabel(serving);
     $('serving-payment').style.color = serving.paymentStatus === 'PAID' ? '#059669' : serving.paymentStatus === 'REFUNDED' ? '#DC2626' : (serving.paymentStatus === 'PENDING' || serving.paymentStatus === 'PARTIAL') ? '#D97706' : '#2E93CF';
     $('serving-write-rx-btn').disabled = false;
@@ -1760,7 +1787,10 @@ function renderAll() {
   const search = $('queue-search').value.trim().toLowerCase();
   const baseList = state.queueFilter === 'WAITING' ? waiting : state.queueFilter === 'DONE' ? done.slice().reverse() : noshow.slice().reverse();
   const filtered = !search ? baseList : baseList.filter((t) =>
-    String(t.tokenNumber).includes(search) || t.patientName.toLowerCase().includes(search) || t.deskName.toLowerCase().includes(search)
+    String(t.tokenNumber).includes(search) ||
+    t.patientName.toLowerCase().includes(search) ||
+    (t.patientPhone || '').toLowerCase().includes(search) ||
+    t.deskName.toLowerCase().includes(search)
   );
   const qEl = $('queue-list');
   if (!filtered.length) {
@@ -1770,11 +1800,13 @@ function renderAll() {
       const numCls = t.status === 'DONE' ? 'done' : t.status === 'NO_SHOW' ? 'noshow' : '';
       const payCls = t.paymentStatus.toLowerCase();
       const due = getDueAmount(t);
+      const patientExtra = [formatPatientAgeGender(t), t.patientPhone].filter(Boolean).join(' · ');
       return `<div class="q-item">
         <div class="q-left">
           <div class="q-num ${numCls}">#${t.tokenNumber}</div>
           <div>
             <div class="q-title">${escapeHtml(t.deskName)}${t.patientName ? ' · ' + escapeHtml(t.patientName) : ''}</div>
+            ${patientExtra ? `<div class="q-sub" style="color:#2E93CF;font-weight:600">${escapeHtml(patientExtra)}</div>` : ''}
             <div class="q-sub">${escapeHtml(t.category)} · ${formatTime(t.issuedAtMillis)}</div>
             <span class="pay-tag ${payCls}" data-pay="${t.id}">${escapeHtml(formatPaymentLabel(t))}</span>
           </div>
@@ -1800,9 +1832,10 @@ function renderAll() {
     const due = getDueAmount(t);
     const paid = getEffectivePaid(t);
     const refund = getEffectiveRefund(t);
+    const pMeta = [formatPatientAgeGender(t), t.patientPhone].filter(Boolean).join(' · ');
     return `<tr>
       <td class="mono"><strong>#${t.tokenNumber}</strong><div class="q-sub">${formatTime(t.issuedAtMillis)}</div></td>
-      <td>${escapeHtml(t.patientName || '—')}</td>
+      <td>${escapeHtml(t.patientName || '—')}${pMeta ? `<div class="q-sub">${escapeHtml(pMeta)}</div>` : ''}</td>
       <td>${escapeHtml(t.deskName)}</td>
       <td class="num">Rs ${t.feeAmount}${t.discountAmount > 0 ? `<div class="q-sub" title="${escapeHtml(t.discountReason)}">-${t.discountAmount} disc</div>` : ''}</td>
       <td class="num">Rs ${paid}${due > 0 ? `<div style="color:var(--amber);font-size:11px;font-weight:700">Due ${due}</div>` : ''}${refund > 0 ? `<div style="color:var(--crimson);font-size:11px;font-weight:700">Ref ${refund}</div>` : ''}</td>
@@ -1907,6 +1940,7 @@ function renderSlip() {
     <div class="slip-clinic">${escapeHtml(state.settings.clinicName)}</div>
     <div class="slip-big">#${token.tokenNumber}</div>
     ${token.patientName ? `<div style="font-weight:700;color:#2E93CF">${escapeHtml(token.patientName)}</div>` : ''}
+    ${[formatPatientAgeGender(token), token.patientPhone ? 'Tel: ' + token.patientPhone : ''].filter(Boolean).length ? `<div class="q-sub">${escapeHtml([formatPatientAgeGender(token), token.patientPhone ? 'Tel: ' + token.patientPhone : ''].filter(Boolean).join(' · '))}</div>` : ''}
     <div style="font-weight:700;margin-top:4px">${escapeHtml(token.deskName)}</div>
     <div class="q-sub">${escapeHtml(token.category)} · ${formatTime(token.issuedAtMillis)}</div>
     <div class="slip-pay-badge">${escapeHtml(formatPaymentLabel(token))}</div>
@@ -2949,6 +2983,7 @@ function loadServingIntoRx() {
   $('rx-doctor-input').value = serving.deskName || getActiveDesk().name;
   $('rx-token-num-input').value = serving.tokenNumber;
   $('rx-patient-input').value = serving.patientName || `Token #${serving.tokenNumber} Patient`;
+  if ($('rx-age-gender-input')) $('rx-age-gender-input').value = formatPatientAgeGender(serving);
   renderRxLivePreview();
   showToast(`Loaded Token #${serving.tokenNumber} into Prescription`);
 }

@@ -825,6 +825,9 @@ private fun NowServingHeroCard(
                             if (!servingToken?.patientName.isNullOrBlank()) {
                                 append(" · ${servingToken?.patientName}")
                             }
+                            if (!servingToken?.patientAgeGenderSummary.isNullOrBlank()) {
+                                append(" (${servingToken?.patientAgeGenderSummary})")
+                            }
                         },
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
@@ -959,6 +962,9 @@ private fun WaitingPreviewRow(
                                 append(token.category.displayName)
                                 if (token.patientName.isNotBlank()) {
                                     append(" · ${token.patientName}")
+                                }
+                                if (token.patientAgeGenderSummary.isNotBlank()) {
+                                    append(" (${token.patientAgeGenderSummary})")
                                 }
                             },
                             style = MaterialTheme.typography.titleMedium,

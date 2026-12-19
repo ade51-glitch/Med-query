@@ -151,7 +151,7 @@
                 <button class="seg-btn" data-qfilter="NO_SHOW" type="button">No-Show (<span id="qf-noshow">0</span>)</button>
               </div>
             </div>
-            <input id="queue-search" type="search" placeholder="Search token #, patient name, or room..." class="field-input" />
+            <input id="queue-search" type="search" placeholder="Search token #, patient, phone, or room..." class="field-input" />
             <div id="queue-list" class="queue-list"></div>
           </div>
         </div>
@@ -344,6 +344,27 @@
             <div class="field-group">
               <label for="issue-patient-name">Patient Name (Optional)</label>
               <input id="issue-patient-name" type="text" maxlength="100" placeholder="Leave blank for quick token" class="field-input" />
+            </div>
+
+            <div class="field-row">
+              <div class="field-group flex-1">
+                <label for="issue-patient-age">Age</label>
+                <input id="issue-patient-age" type="text" maxlength="20" placeholder="e.g. 28, 6m" class="field-input" />
+              </div>
+              <div class="field-group flex-1">
+                <label for="issue-patient-gender">Gender</label>
+                <select id="issue-patient-gender" class="field-input">
+                  <option value="">Not specified</option>
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
+                  <option value="Other">Other</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="issue-patient-phone">Phone / WhatsApp (Optional)</label>
+              <input id="issue-patient-phone" type="tel" maxlength="24" placeholder="0300-1234567" class="field-input mono" />
             </div>
 
             <div class="billing-box">

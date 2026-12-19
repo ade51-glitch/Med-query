@@ -48,7 +48,10 @@ interface QueueRepository {
         originalFee: Int = 0,
         discountAmount: Int = 0,
         discountReason: String = "",
-        paidAmount: Int = -1
+        paidAmount: Int = -1,
+        patientAge: String = "",
+        patientGender: String = "",
+        patientPhone: String = ""
     ): TokenItem
     suspend fun updateTokenPayment(
         tokenId: Long,

@@ -46,7 +46,10 @@ class RoomQueueRepository(
         val refundReason: String = "",
         val refundedAtMillis: Long? = null,
         val paymentStatus: PaymentStatus = PaymentStatus.PAID,
-        val paymentMethod: PaymentMethod = PaymentMethod.CASH
+        val paymentMethod: PaymentMethod = PaymentMethod.CASH,
+        val patientAge: String = "",
+        val patientGender: String = "",
+        val patientPhone: String = ""
     )
 
     private data class DeskMeta(
@@ -72,6 +75,9 @@ class RoomQueueRepository(
             list.map { entity ->
                 val meta = billing[entity.id]
                 entity.toModel().copy(
+                    patientAge = meta?.patientAge ?: "",
+                    patientGender = meta?.patientGender ?: "",
+                    patientPhone = meta?.patientPhone ?: "",
                     feeAmount = meta?.feeAmount ?: 0,
                     originalFee = meta?.originalFee ?: 0,
                     discountAmount = meta?.discountAmount ?: 0,
@@ -370,7 +376,10 @@ class RoomQueueRepository(
         originalFee: Int,
         discountAmount: Int,
         discountReason: String,
-        paidAmount: Int
+        paidAmount: Int,
+        patientAge: String,
+        patientGender: String,
+        patientPhone: String
     ): TokenItem = mutex.withLock {
         val now = System.currentTimeMillis()
         val config = currentConfig()
@@ -408,11 +417,17 @@ class RoomQueueRepository(
                 refundReason = bill.refundReason,
                 refundedAtMillis = bill.refundedAtMillis,
                 paymentStatus = bill.paymentStatus,
-                paymentMethod = bill.paymentMethod
+                paymentMethod = bill.paymentMethod,
+                patientAge = patientAge.trim().take(20),
+                patientGender = patientGender.trim().let { if (it in setOf("Male", "Female", "Other")) it else "" },
+                patientPhone = patientPhone.trim().take(24)
             )
         )
         configDao.saveConfig(config.copy(nextTokenNumber = number + 1))
         entity.copy(id = id).toModel().copy(
+            patientAge = patientAge.trim().take(20),
+            patientGender = patientGender.trim().let { if (it in setOf("Male", "Female", "Other")) it else "" },
+            patientPhone = patientPhone.trim().take(24),
             feeAmount = bill.feeAmount,
             originalFee = bill.originalFee,
             discountAmount = bill.discountAmount,

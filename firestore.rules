@@ -344,7 +344,7 @@ service cloud.firestore {
           'issuedAtMillis', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'tokenId', 'tokenNumber', 'patientName', 'category',
+          'tokenId', 'tokenNumber', 'patientName', 'patientAge', 'patientGender', 'patientPhone', 'category',
           'deskId', 'deskName', 'urduDeskName', 'status',
           'feeAmount', 'originalFee', 'discountAmount', 'discountReason',
           'paidAmount', 'refundAmount', 'refundReason', 'refundedAtMillis',
@@ -355,6 +355,9 @@ service cloud.firestore {
         && data.tokenId is int && data.tokenId >= 1
         && data.tokenNumber is int && data.tokenNumber >= 1 && data.tokenNumber <= 999999
         && data.patientName is string && data.patientName.size() <= 100
+        && isValidOptionalString(data, 'patientAge', 20)
+        && (!('patientGender' in data) || data.patientGender in ['', 'Male', 'Female', 'Other'])
+        && isValidOptionalString(data, 'patientPhone', 24)
         && isValidCategory(data.category)
         && data.deskId is int && data.deskId >= 1
         && data.deskName is string && data.deskName.size() >= 1 && data.deskName.size() <= 80

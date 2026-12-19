@@ -71,6 +71,9 @@ data class TokenItem(
     val id: Long = 0,
     val tokenNumber: Int,
     val patientName: String = "",
+    val patientAge: String = "",
+    val patientGender: String = "",
+    val patientPhone: String = "",
     val category: ServiceCategory,
     val deskId: Long,
     val deskName: String,
@@ -90,6 +93,14 @@ data class TokenItem(
     val calledAtMillis: Long? = null,
     val completedAtMillis: Long? = null
 ) {
+    val patientAgeGenderSummary: String
+        get() = listOf(
+            patientAge.trim().let { age ->
+                if (age.isNotEmpty() && age.all { it.isDigit() }) "$age yrs" else age
+            },
+            patientGender.trim()
+        ).filter { it.isNotEmpty() }.joinToString(" / ")
+
     val effectiveOriginalFee: Int
         get() = if (originalFee > 0 || discountAmount > 0) originalFee else feeAmount
 

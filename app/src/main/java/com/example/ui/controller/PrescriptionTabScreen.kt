@@ -130,6 +130,7 @@ fun PrescriptionTabContent(
         linkedTokenNumber = serving.tokenNumber
         doctorName = serving.deskName.ifBlank { state.activeDesk.name }
         patientName = serving.patientName.ifBlank { "Token #${serving.tokenNumber} Patient" }
+        patientAgeGender = serving.patientAgeGenderSummary
         onShowMessage("Loaded Token #${serving.tokenNumber} into Prescription")
     }
 

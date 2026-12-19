@@ -578,7 +578,10 @@ class QueueViewModel(
                 originalFee = request.originalFee,
                 discountAmount = request.discountAmount,
                 discountReason = request.discountReason,
-                paidAmount = request.paidAmount
+                paidAmount = request.paidAmount,
+                patientAge = request.patientAge,
+                patientGender = request.patientGender,
+                patientPhone = request.patientPhone
             )
             latestIssuedTokenId.value = created.id
             val payNote = when (created.paymentStatus) {

@@ -402,6 +402,9 @@ test('clinic cloud sync settings, desks, and tokens enforce ownership and billin
     tokenId: 1700000000001,
     tokenNumber: 1,
     patientName: 'Ahmed',
+    patientAge: '32',
+    patientGender: 'Male',
+    patientPhone: '03001234567',
     category: 'Doctor',
     deskId: 1,
     deskName: 'Doctor Room 1',
@@ -461,6 +464,21 @@ test('clinic cloud sync settings, desks, and tokens enforce ownership and billin
     ...validToken,
     tokenId: 1700000000005,
     createdAt: hoursFromNow(1),
+  }));
+  await assertFails(alice.doc('clinics/alice/tokens/1700000000006').set({
+    ...validToken,
+    tokenId: 1700000000006,
+    patientGender: 'Unknown',
+  }));
+  await assertFails(alice.doc('clinics/alice/tokens/1700000000007').set({
+    ...validToken,
+    tokenId: 1700000000007,
+    patientPhone: '0'.repeat(25),
+  }));
+  await assertFails(alice.doc('clinics/alice/tokens/1700000000008').set({
+    ...validToken,
+    tokenId: 1700000000008,
+    patientAge: '9'.repeat(21),
   }));
   // Invalid voiceSpeed denied
   await assertFails(alice.doc('clinics/alice/meta/settings').update({

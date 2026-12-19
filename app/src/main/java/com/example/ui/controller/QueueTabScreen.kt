@@ -119,6 +119,7 @@ fun QueueTabScreen(
         else baseList.filter { token ->
             token.tokenNumber.toString().contains(q, ignoreCase = true) ||
                 token.patientName.contains(q, ignoreCase = true) ||
+                token.patientPhone.contains(q, ignoreCase = true) ||
                 token.deskName.contains(q, ignoreCase = true)
         }
     }
@@ -223,7 +224,7 @@ fun QueueTabScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search token #, patient, or room...") },
+                    placeholder = { Text("Search token #, patient, phone, or room...") },
                     leadingIcon = {
                         Icon(Icons.Rounded.Search, contentDescription = null, tint = SlateMuted)
                     },
@@ -818,6 +819,19 @@ private fun QueueTokenCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val patientInfo = listOf(
+                            token.patientAgeGenderSummary,
+                            token.patientPhone.trim()
+                        ).filter { it.isNotEmpty() }.joinToString(" · ")
+                        if (patientInfo.isNotEmpty()) {
+                            Text(
+                                text = patientInfo,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RoyalBlue,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         val meta = when (token.status) {
                             TokenStatus.WAITING -> "Issued ${TimeFormatters.formatShortTime(token.issuedAtMillis)} · ${TimeFormatters.formatWaitDuration(token.issuedAtMillis, nowMillis)}"
                             TokenStatus.DONE -> "Served ${TimeFormatters.formatShortTime(token.completedAtMillis ?: token.calledAtMillis ?: token.issuedAtMillis)}"

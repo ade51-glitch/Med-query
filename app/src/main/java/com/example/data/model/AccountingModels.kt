@@ -117,6 +117,9 @@ data class IssueTokenRequest(
     val category: ServiceCategory,
     val desk: DeskRoom,
     val patientName: String = "",
+    val patientAge: String = "",
+    val patientGender: String = "",
+    val patientPhone: String = "",
     val originalFee: Int = 0,
     val discountAmount: Int = 0,
     val discountReason: String = "",
@@ -550,13 +553,16 @@ object AccountingCalculator {
         }
         appendLine()
         appendLine("TOKENS & PAYMENTS LEDGER")
-        appendLine("Token #,Patient,Category,Room,Queue Status,Original Fee,Discount,Discount Reason,Net Fee,Paid,Due,Refund,Refund Reason,Payment Status,Method,Issued At")
+        appendLine("Token #,Patient,Age,Gender,Phone,Category,Room,Queue Status,Original Fee,Discount,Discount Reason,Net Fee,Paid,Due,Refund,Refund Reason,Payment Status,Method,Issued At")
         val dtFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
         for (t in tokens.sortedBy { it.issuedAtMillis }) {
             appendLine(
                 listOf(
                     t.tokenNumber,
                     csvCell(t.patientName),
+                    csvCell(t.patientAge),
+                    csvCell(t.patientGender),
+                    csvCell(t.patientPhone),
                     csvCell(t.category.displayName),
                     csvCell(t.deskName),
                     t.status.name,

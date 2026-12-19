@@ -611,11 +611,19 @@ class FirestoreQueueRepository(
         originalFee: Int,
         discountAmount: Int,
         discountReason: String,
-        paidAmount: Int
+        paidAmount: Int,
+        patientAge: String,
+        patientGender: String,
+        patientPhone: String
     ): TokenItem {
         requireUserId()
         val now = System.currentTimeMillis()
         val safeName = patientName.trim().take(100)
+        val safeAge = patientAge.trim().take(20)
+        val safeGender = patientGender.trim().let {
+            if (it in setOf("Male", "Female", "Other")) it else ""
+        }
+        val safePhone = patientPhone.trim().take(24)
         val bill = TokenBillingMath.normalize(
             feeAmount = feeAmount,
             paymentStatus = paymentStatus,
@@ -636,6 +644,9 @@ class FirestoreQueueRepository(
                     id = newId,
                     tokenNumber = currentNext,
                     patientName = safeName,
+                    patientAge = safeAge,
+                    patientGender = safeGender,
+                    patientPhone = safePhone,
                     category = category,
                     deskId = desk.id,
                     deskName = desk.name.take(80),
@@ -1191,6 +1202,9 @@ class FirestoreQueueRepository(
         put("tokenId", id.coerceAtLeast(1L))
         put("tokenNumber", tokenNumber.coerceIn(1, 999999).toLong())
         put("patientName", patientName.trim().take(100))
+        put("patientAge", patientAge.trim().take(20))
+        put("patientGender", patientGender.trim().let { if (it in setOf("Male", "Female", "Other")) it else "" })
+        put("patientPhone", patientPhone.trim().take(24))
         put("category", category.displayName)
         put("deskId", deskId.coerceAtLeast(1L))
         put("deskName", deskName.trim().ifBlank { "Room" }.take(80))
@@ -1253,6 +1267,9 @@ class FirestoreQueueRepository(
             id = tokenId,
             tokenNumber = tokenNumber,
             patientName = data["patientName"] as? String ?: "",
+            patientAge = data["patientAge"] as? String ?: "",
+            patientGender = data["patientGender"] as? String ?: "",
+            patientPhone = data["patientPhone"] as? String ?: "",
             category = ServiceCategory.fromString(data["category"] as? String ?: "Doctor"),
             deskId = (data["deskId"] as? Number)?.toLong() ?: 1L,
             deskName = (data["deskName"] as? String)?.ifBlank { "Room" } ?: "Room",

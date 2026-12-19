@@ -109,6 +109,9 @@ fun TokensTabScreen(
         mutableStateOf(matchingDesk.id)
     }
     var patientNameInput by remember { mutableStateOf("") }
+    var patientAgeInput by remember { mutableStateOf("") }
+    var patientGenderInput by remember { mutableStateOf("") }
+    var patientPhoneInput by remember { mutableStateOf("") }
     var showResetDialog by remember { mutableStateOf(false) }
 
     val selectedDesk = state.desks.firstOrNull { it.id == selectedDeskId } ?: state.activeDesk
@@ -193,7 +196,7 @@ fun TokensTabScreen(
 
                         OutlinedTextField(
                             value = patientNameInput,
-                            onValueChange = { patientNameInput = it },
+                            onValueChange = { if (it.length <= 100) patientNameInput = it },
                             label = { Text("Patient Name (Optional)") },
                             placeholder = { Text("Leave blank for quick token") },
                             singleLine = true,
@@ -202,6 +205,71 @@ fun TokensTabScreen(
                                 .fillMaxWidth()
                                 .testTag("patient_name_input")
                         )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = patientAgeInput,
+                                onValueChange = { if (it.length <= 20) patientAgeInput = it },
+                                label = { Text("Age") },
+                                placeholder = { Text("e.g. 28, 6m") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(0.9f)
+                                    .testTag("patient_age_input")
+                            )
+                            OutlinedTextField(
+                                value = patientPhoneInput,
+                                onValueChange = { if (it.length <= 24) patientPhoneInput = it },
+                                label = { Text("Phone / WhatsApp") },
+                                placeholder = { Text("0300-1234567") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1.4f)
+                                    .testTag("patient_phone_input")
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Gender (Optional)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = InkDark
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                listOf("Male", "Female", "Other").forEach { gender ->
+                                    val selected = patientGenderInput == gender
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            patientGenderInput = if (selected) "" else gender
+                                        },
+                                        label = {
+                                            Text(
+                                                text = gender,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = RoyalBlueSoft,
+                                            selectedLabelColor = RoyalBlue
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("patient_gender_${gender.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
 
                         Text(
                             text = "Assign Room / Counter",
@@ -442,6 +510,9 @@ fun TokensTabScreen(
                                         category = selectedCategory,
                                         desk = selectedDesk,
                                         patientName = patientNameInput,
+                                        patientAge = patientAgeInput,
+                                        patientGender = patientGenderInput,
+                                        patientPhone = patientPhoneInput,
                                         originalFee = originalFeeVal,
                                         discountAmount = discountVal,
                                         discountReason = discountReasonInput,
@@ -456,6 +527,9 @@ fun TokensTabScreen(
                                     )
                                 )
                                 patientNameInput = ""
+                                patientAgeInput = ""
+                                patientGenderInput = ""
+                                patientPhoneInput = ""
                                 discountInput = ""
                                 discountReasonInput = ""
                                 paidNowInput = ""
@@ -517,6 +591,12 @@ fun TokensTabScreen(
                             appendLine("TOKEN #${token.tokenNumber}")
                             if (token.patientName.isNotBlank()) {
                                 appendLine("Patient: ${token.patientName}")
+                            }
+                            if (token.patientAgeGenderSummary.isNotBlank()) {
+                                appendLine("Age / Gender: ${token.patientAgeGenderSummary}")
+                            }
+                            if (token.patientPhone.isNotBlank()) {
+                                appendLine("Phone: ${token.patientPhone}")
                             }
                             appendLine("Room: ${token.deskName}")
                             appendLine("Service: ${token.category.displayName}")
@@ -641,6 +721,8 @@ private fun printThermalSlip(
 ) {
     val safeClinic = escapeHtml(clinicName)
     val safePatient = escapeHtml(token.patientName)
+    val safeAgeGender = escapeHtml(token.patientAgeGenderSummary)
+    val safePhone = escapeHtml(token.patientPhone)
     val safeDesk = escapeHtml(token.deskName)
     val safeCategory = escapeHtml(token.category.displayName)
     val paymentLabel = when (token.paymentStatus) {
@@ -661,6 +743,8 @@ private fun printThermalSlip(
             <div style="font-size:12px;color:#555;">TOKEN NUMBER</div>
             <div style="font-size:52px;font-weight:900;margin:6px 0;">#${token.tokenNumber}</div>
             ${if (safePatient.isNotBlank()) "<div style='font-size:14px;font-weight:600;'>$safePatient</div>" else ""}
+            ${if (safeAgeGender.isNotBlank()) "<div style='font-size:11px;color:#444;margin-top:2px;'>$safeAgeGender</div>" else ""}
+            ${if (safePhone.isNotBlank()) "<div style='font-size:11px;color:#444;margin-top:1px;'>Tel: $safePhone</div>" else ""}
             <div style="font-size:15px;font-weight:700;margin-top:6px;">$safeDesk</div>
             <div style="font-size:12px;color:#444;">$safeCategory</div>
             $discountHtml
@@ -761,6 +845,17 @@ private fun TokenSlipPreviewCard(
                             style = MaterialTheme.typography.titleMedium,
                             color = RoyalBlue,
                             fontWeight = FontWeight.Bold
+                        )
+                    }
+                    val patientMetaLine = listOf(
+                        token.patientAgeGenderSummary,
+                        token.patientPhone.trim().takeIf { it.isNotEmpty() }?.let { "Tel: $it" }.orEmpty()
+                    ).filter { it.isNotEmpty() }.joinToString(" · ")
+                    if (patientMetaLine.isNotEmpty()) {
+                        Text(
+                            text = patientMetaLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SlateMuted
                         )
                     }
                     Text(
