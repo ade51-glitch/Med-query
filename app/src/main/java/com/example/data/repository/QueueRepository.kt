@@ -8,6 +8,7 @@ import com.example.data.model.ExpenseCategory
 import com.example.data.model.ExpenseItem
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentStatus
+import com.example.data.model.PrescriptionItem
 import com.example.data.model.ServiceCategory
 import com.example.data.model.TokenItem
 import com.example.data.model.VoiceLanguage
@@ -25,6 +26,7 @@ interface QueueRepository {
     val settingsFlow: Flow<ClinicSettings>
     val expensesFlow: Flow<List<ExpenseItem>>
     val closingsFlow: Flow<List<DailyClosingRecord>>
+    val prescriptionsFlow: Flow<List<PrescriptionItem>>
     val announcements: SharedFlow<CallAnnouncementEvent>
 
     suspend fun ensureSeeded(initialClinicName: String = "My Clinic")
@@ -71,6 +73,8 @@ interface QueueRepository {
     suspend fun deleteExpense(expenseId: Long)
     suspend fun saveDailyClosing(closing: DailyClosingRecord)
     suspend fun deleteClosing(closingId: String)
+    suspend fun savePrescription(prescription: PrescriptionItem): PrescriptionItem
+    suspend fun deletePrescription(rxId: Long)
     suspend fun resetDailyCounter(clearExistingTokens: Boolean)
 
     suspend fun setActiveDesk(deskId: Long)

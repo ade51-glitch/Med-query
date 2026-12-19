@@ -40,6 +40,7 @@ import com.example.data.model.ExpenseCategory
 import com.example.data.model.IssueTokenRequest
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentUpdateRequest
+import com.example.data.model.PrescriptionItem
 import com.example.data.model.ServiceCategory
 import com.example.data.model.VoiceLanguage
 import com.example.ui.components.DeskPickerBottomSheet
@@ -70,6 +71,8 @@ fun MobileControllerScreen(
     onDeleteExpense: (Long) -> Unit = {},
     onSaveDailyClosing: (String, Int, Int, String) -> Unit = { _, _, _, _ -> },
     onDeleteClosing: (String) -> Unit = {},
+    onSavePrescription: (PrescriptionItem, (PrescriptionItem) -> Unit) -> Unit = { _, _ -> },
+    onDeletePrescription: (Long) -> Unit = {},
     onShowMessage: (String) -> Unit = {},
     onResetCounter: (Boolean) -> Unit,
     onSetActiveDesk: (Long) -> Unit,
@@ -178,7 +181,10 @@ fun MobileControllerScreen(
                         onOpenTvPairing = { showTvPairing = true },
                         onOpenDeskPicker = { showDeskPicker = true },
                         onBellClick = onPlayBellPreview,
-                        onRetryCloudSync = onRefreshCloudSync
+                        onRetryCloudSync = onRefreshCloudSync,
+                        onSavePrescription = onSavePrescription,
+                        onDeletePrescription = onDeletePrescription,
+                        onShowMessage = onShowMessage
                     )
 
                     ControllerTab.TOKENS -> TokensTabScreen(

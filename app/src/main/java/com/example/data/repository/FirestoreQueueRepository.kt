@@ -8,8 +8,10 @@ import com.example.data.model.DailyClosingRecord
 import com.example.data.model.DeskRoom
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.ExpenseItem
+import com.example.data.model.MedicineEntry
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentStatus
+import com.example.data.model.PrescriptionItem
 import com.example.data.model.ServiceCategory
 import com.example.data.model.TokenBillingMath
 import com.example.data.model.TokenItem
@@ -56,6 +58,7 @@ class FirestoreQueueRepository(
     private val tokensCol = clinicRoot.collection("tokens")
     private val expensesCol = clinicRoot.collection("expenses")
     private val closingsCol = clinicRoot.collection("closings")
+    private val prescriptionsCol = clinicRoot.collection("prescriptions")
 
     private val _announcements = MutableSharedFlow<CallAnnouncementEvent>(extraBufferCapacity = 16)
     override val announcements: SharedFlow<CallAnnouncementEvent> = _announcements.asSharedFlow()
@@ -85,6 +88,9 @@ class FirestoreQueueRepository(
 
     @Volatile
     private var latestClosings: List<DailyClosingRecord> = emptyList()
+
+    @Volatile
+    private var latestPrescriptions: List<PrescriptionItem> = emptyList()
 
     @Volatile
     private var lastObservedServingKey: String? = null
@@ -214,6 +220,26 @@ class FirestoreQueueRepository(
         }
     }
 
+    override val prescriptionsFlow: Flow<List<PrescriptionItem>> = listenerEpoch.flatMapLatest {
+        callbackFlow {
+            val reg = prescriptionsCol.addSnapshotListener(MetadataChanges.EXCLUDE) { snap, err ->
+                if (err != null) {
+                    markSyncFailure(err, OperationType.LIST, "clinics/$ownerUid/prescriptions")
+                    trySend(latestPrescriptions)
+                    return@addSnapshotListener
+                }
+                val parsed = snap?.documents
+                    ?.mapNotNull { it.toPrescriptionItem() }
+                    ?.sortedByDescending { it.issuedAtMillis }
+                    ?: emptyList()
+                latestPrescriptions = parsed
+                markSyncSuccess()
+                trySend(parsed)
+            }
+            awaitClose { reg.remove() }
+        }
+    }
+
     /**
      * Forces a fresh server read across settings, desks, tokens, expenses, and closings, and re-attaches live listeners.
      */
@@ -241,6 +267,10 @@ class FirestoreQueueRepository(
             latestClosings = cSnap.documents
                 .mapNotNull { it.toDailyClosingRecord() }
                 .sortedByDescending { it.dateKey }
+            val rxSnap = prescriptionsCol.get(Source.SERVER).await()
+            latestPrescriptions = rxSnap.documents
+                .mapNotNull { it.toPrescriptionItem() }
+                .sortedByDescending { it.issuedAtMillis }
             markSyncSuccess()
             listenerEpoch.value = listenerEpoch.value + 1
             latestTokens.size
@@ -783,6 +813,90 @@ class FirestoreQueueRepository(
         }
     }
 
+    override suspend fun savePrescription(prescription: PrescriptionItem): PrescriptionItem {
+        requireUserId()
+        val safePatient = prescription.patientName.trim().ifBlank { "Patient" }.take(100)
+        val isNew = prescription.id <= 0L
+        val rxId = if (isNew) generateNumericId() else prescription.id
+        val normalized = prescription.copy(
+            id = rxId,
+            tokenId = prescription.tokenId.coerceAtLeast(0L),
+            tokenNumber = prescription.tokenNumber.coerceIn(0, 999999),
+            deskId = prescription.deskId.coerceAtLeast(1L),
+            doctorName = prescription.doctorName.trim().take(80),
+            patientName = safePatient,
+            patientAgeGender = prescription.patientAgeGender.trim().take(40),
+            vitals = prescription.vitals.trim().take(120),
+            diagnosis = prescription.diagnosis.trim().take(300),
+            medicines = prescription.medicines
+                .filter { it.name.isNotBlank() }
+                .take(25)
+                .map {
+                    MedicineEntry(
+                        name = it.name.trim().take(100),
+                        dosage = it.dosage.trim().take(60),
+                        frequency = it.frequency.trim().take(40),
+                        duration = it.duration.trim().take(40),
+                        instruction = it.instruction.trim().take(120)
+                    )
+                },
+            advisoryNotes = prescription.advisoryNotes.trim().take(800),
+            labTests = prescription.labTests.trim().take(300),
+            followUpDate = prescription.followUpDate.trim().take(40),
+            issuedAtMillis = prescription.issuedAtMillis.coerceAtLeast(0L)
+        )
+        val medMaps = normalized.medicines.map { m ->
+            mapOf(
+                "name" to m.name,
+                "dosage" to m.dosage,
+                "frequency" to m.frequency,
+                "duration" to m.duration,
+                "instruction" to m.instruction
+            )
+        }
+        val common = mapOf(
+            "rxId" to normalized.id,
+            "tokenId" to normalized.tokenId,
+            "tokenNumber" to normalized.tokenNumber.toLong(),
+            "deskId" to normalized.deskId,
+            "doctorName" to normalized.doctorName,
+            "patientName" to normalized.patientName,
+            "patientAgeGender" to normalized.patientAgeGender,
+            "vitals" to normalized.vitals,
+            "diagnosis" to normalized.diagnosis,
+            "medicines" to medMaps,
+            "advisoryNotes" to normalized.advisoryNotes,
+            "labTests" to normalized.labTests,
+            "followUpDate" to normalized.followUpDate,
+            "issuedAtMillis" to normalized.issuedAtMillis,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        val docRef = prescriptionsCol.document(rxId.toString())
+        return runWriteOrThrow(
+            if (isNew) OperationType.CREATE else OperationType.UPDATE,
+            "clinics/$ownerUid/prescriptions/$rxId"
+        ) {
+            if (isNew) {
+                docRef.set(common + ("createdAt" to FieldValue.serverTimestamp())).await()
+            } else {
+                val snap = docRef.get().await()
+                if (snap.exists()) {
+                    docRef.update(common).await()
+                } else {
+                    docRef.set(common + ("createdAt" to FieldValue.serverTimestamp())).await()
+                }
+            }
+            normalized
+        }
+    }
+
+    override suspend fun deletePrescription(rxId: Long) {
+        requireUserId()
+        runWriteOrThrow(OperationType.DELETE, "clinics/$ownerUid/prescriptions/$rxId") {
+            prescriptionsCol.document(rxId.toString()).delete().await()
+        }
+    }
+
     override suspend fun resetDailyCounter(clearExistingTokens: Boolean) {
         requireUserId()
         runWriteOrThrow(OperationType.WRITE, "clinics/$ownerUid/meta/settings") {
@@ -1199,6 +1313,40 @@ class FirestoreQueueRepository(
             tokenCount = (data["tokenCount"] as? Number)?.toInt() ?: 0,
             notes = data["notes"] as? String ?: "",
             closedAtMillis = (data["closedAtMillis"] as? Number)?.toLong() ?: System.currentTimeMillis()
+        )
+    }
+
+    private fun DocumentSnapshot.toPrescriptionItem(): PrescriptionItem? {
+        val data = data ?: return null
+        val rxId = (data["rxId"] as? Number)?.toLong() ?: id.toLongOrNull() ?: return null
+        val rawMeds = data["medicines"] as? List<*> ?: emptyList<Any>()
+        val meds = rawMeds.mapNotNull { entry ->
+            val m = entry as? Map<*, *> ?: return@mapNotNull null
+            val name = (m["name"] as? String)?.trim().orEmpty()
+            if (name.isEmpty()) return@mapNotNull null
+            MedicineEntry(
+                name = name,
+                dosage = (m["dosage"] as? String).orEmpty(),
+                frequency = (m["frequency"] as? String).orEmpty(),
+                duration = (m["duration"] as? String).orEmpty(),
+                instruction = (m["instruction"] as? String).orEmpty()
+            )
+        }
+        return PrescriptionItem(
+            id = rxId,
+            tokenId = (data["tokenId"] as? Number)?.toLong() ?: 0L,
+            tokenNumber = (data["tokenNumber"] as? Number)?.toInt() ?: 0,
+            deskId = (data["deskId"] as? Number)?.toLong() ?: 1L,
+            doctorName = (data["doctorName"] as? String).orEmpty(),
+            patientName = (data["patientName"] as? String)?.ifBlank { "Patient" } ?: "Patient",
+            patientAgeGender = (data["patientAgeGender"] as? String).orEmpty(),
+            vitals = (data["vitals"] as? String).orEmpty(),
+            diagnosis = (data["diagnosis"] as? String).orEmpty(),
+            medicines = meds,
+            advisoryNotes = (data["advisoryNotes"] as? String).orEmpty(),
+            labTests = (data["labTests"] as? String).orEmpty(),
+            followUpDate = (data["followUpDate"] as? String).orEmpty(),
+            issuedAtMillis = (data["issuedAtMillis"] as? Number)?.toLong() ?: System.currentTimeMillis()
         )
     }
 }

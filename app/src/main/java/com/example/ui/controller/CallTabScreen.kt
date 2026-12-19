@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MedicalServices
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Schedule
@@ -79,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.model.PrescriptionItem
 import com.example.data.model.ServiceCategory
 import com.example.data.model.TokenItem
 import com.example.ui.components.LiveSyncBadge
@@ -115,9 +117,14 @@ fun CallTabScreen(
     onOpenDeskPicker: () -> Unit,
     onBellClick: () -> Unit,
     onRetryCloudSync: () -> Unit = {},
+    onSavePrescription: (PrescriptionItem, (PrescriptionItem) -> Unit) -> Unit = { _, _ -> },
+    onDeletePrescription: (Long) -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var manualNumberInput by remember { mutableStateOf("") }
+    var showRxTab by remember { mutableStateOf(false) }
+    var rxAutoFillKey by remember { mutableStateOf(0L) }
     val keyboardController = LocalSoftwareKeyboardController.current
 
     Column(
@@ -190,6 +197,96 @@ fun CallTabScreen(
                     }
                 }
             }
+        }
+
+        // Dedicated Doctor's Desk Mode Switcher: Queue Desk | Rx & Advisory
+        Surface(
+            color = ClinicalSurface,
+            border = BorderStroke(1.dp, ClinicalBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (!showRxTab) RoyalBlue else ClinicalSurfaceAlt,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { showRxTab = false }
+                        .testTag("desk_tab_queue")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Campaign,
+                            contentDescription = null,
+                            tint = if (!showRxTab) Color.White else SlateMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Queue Desk",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = if (!showRxTab) Color.White else SlateBody,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (showRxTab) RoyalBlue else ClinicalSurfaceAlt,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { showRxTab = true }
+                        .testTag("desk_tab_rx_advisory")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MedicalServices,
+                            contentDescription = null,
+                            tint = if (showRxTab) Color.White else SlateMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Rx & Advisory (${state.prescriptions.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = if (showRxTab) Color.White else SlateBody,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showRxTab) {
+            PrescriptionTabContent(
+                state = state,
+                autoFillTokenKey = rxAutoFillKey,
+                onSavePrescription = onSavePrescription,
+                onDeletePrescription = onDeletePrescription,
+                onShowMessage = onShowMessage,
+                modifier = Modifier.fillMaxSize()
+            )
+            return@Column
         }
 
         LazyColumn(
@@ -343,6 +440,44 @@ fun CallTabScreen(
                             .weight(1f)
                             .testTag("no_show_button")
                     )
+                }
+            }
+
+            // Quick shortcut to open Prescription & Medicine Advisory for the active patient
+            if (state.currentServing != null) {
+                item {
+                    Button(
+                        onClick = {
+                            rxAutoFillKey = System.nanoTime()
+                            showRxTab = true
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RoyalBlueSoft,
+                            contentColor = DeepIndigo
+                        ),
+                        border = BorderStroke(1.dp, RoyalBlue.copy(alpha = 0.35f)),
+                        contentPadding = PaddingValues(vertical = 12.dp, horizontal = 14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("write_rx_for_serving_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MedicalServices,
+                            contentDescription = null,
+                            tint = RoyalBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Write Prescription & Advisory · Token #${state.currentServing.tokenNumber}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = DeepIndigo,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 

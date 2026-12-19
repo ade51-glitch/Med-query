@@ -410,6 +410,8 @@ private fun ControllerHost(
         onDeleteExpense = viewModel::deleteExpense,
         onSaveDailyClosing = viewModel::saveDailyClosing,
         onDeleteClosing = viewModel::deleteClosing,
+        onSavePrescription = viewModel::savePrescription,
+        onDeletePrescription = viewModel::deletePrescription,
         onShowMessage = viewModel::showMessage,
         onResetCounter = viewModel::resetDailyCounter,
         onSetActiveDesk = viewModel::setActiveDesk,

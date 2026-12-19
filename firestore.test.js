@@ -581,5 +581,78 @@ test('accounting rules validate discounts, partial payments, refunds, commission
   await assertFails(unauth.doc('clinics/alice/closings/2026-12-19').get());
 });
 
+test('clinics prescriptions enforce owner isolation, shape limits, and immutable createdAt', async () => {
+  const alice = testEnv.authenticatedContext('alice', { email: 'alice@test.com', email_verified: true }).firestore(DB_ID);
+  const bob = testEnv.authenticatedContext('bob', { email: 'bob@test.com', email_verified: true }).firestore(DB_ID);
+  const unauth = testEnv.unauthenticatedContext().firestore(DB_ID);
+
+  const validRx = {
+    rxId: 1700000000301,
+    tokenId: 1700000000101,
+    tokenNumber: 12,
+    deskId: 1,
+    doctorName: 'Dr Ali Khan',
+    patientName: 'Muhammad Usman',
+    patientAgeGender: '34 / Male',
+    vitals: 'BP 120/80 · Temp 99°F',
+    diagnosis: 'Acute upper respiratory tract infection',
+    medicines: [
+      {
+        name: 'Tab Panadol',
+        dosage: '500mg',
+        frequency: '1-1-1',
+        duration: '5 Days',
+        instruction: 'After meal / کھانے کے بعد',
+      },
+    ],
+    advisoryNotes: 'Take warm fluids and plenty of rest.',
+    labTests: 'CBC if fever persists',
+    followUpDate: 'After 5 days',
+    issuedAtMillis: Date.now() - 1000,
+    createdAt: pastTime(),
+    updatedAt: pastTime(),
+  };
+
+  await assertSucceeds(alice.doc('clinics/alice/prescriptions/1700000000301').set(validRx));
+  await assertSucceeds(alice.collection('clinics/alice/prescriptions').get());
+
+  // Cross-user and unauthenticated access denied
+  await assertFails(bob.doc('clinics/alice/prescriptions/1700000000301').get());
+  await assertFails(bob.collection('clinics/alice/prescriptions').get());
+  await assertFails(unauth.collection('clinics/alice/prescriptions').get());
+  await assertFails(bob.doc('clinics/alice/prescriptions/1700000000302').set({ ...validRx, rxId: 1700000000302 }));
+
+  // Update allowed when preserving rxId and createdAt
+  await assertSucceeds(alice.doc('clinics/alice/prescriptions/1700000000301').update({
+    diagnosis: 'Viral pharyngitis',
+    updatedAt: pastTime(),
+  }));
+
+  // Mutating createdAt or rxId denied
+  await assertFails(alice.doc('clinics/alice/prescriptions/1700000000301').update({
+    rxId: 999,
+    updatedAt: pastTime(),
+  }));
+  await assertFails(alice.doc('clinics/alice/prescriptions/1700000000301').update({
+    createdAt: pastTime(),
+    updatedAt: pastTime(),
+  }));
+
+  // Empty patient name or >25 medicines denied
+  await assertFails(alice.doc('clinics/alice/prescriptions/1700000000303').set({
+    ...validRx,
+    rxId: 1700000000303,
+    patientName: '',
+  }));
+  await assertFails(alice.doc('clinics/alice/prescriptions/1700000000304').set({
+    ...validRx,
+    rxId: 1700000000304,
+    medicines: Array.from({ length: 26 }, (_, i) => ({ name: `Med ${i}`, dosage: '1', frequency: 'OD', duration: '3d', instruction: '' })),
+  }));
+  // Owner can delete own prescription
+  await assertSucceeds(alice.doc('clinics/alice/prescriptions/1700000000301').delete());
+});
+
+
 
 

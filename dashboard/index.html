@@ -65,6 +65,7 @@
 
       <nav class="nav-list" aria-label="Dashboard sections">
         <button class="nav-item active" data-tab="call">Call &amp; Queue</button>
+        <button class="nav-item" data-tab="rx">Rx &amp; Advisory</button>
         <button class="nav-item" data-tab="issue">Issue Token &amp; Bill</button>
         <button class="nav-item" data-tab="payments">Payments &amp; Accounts</button>
         <button class="nav-item" data-tab="settings">Rooms &amp; Settings</button>
@@ -133,6 +134,7 @@
               <button id="mark-done-btn" class="btn btn-emerald" type="button">Mark Done</button>
               <button id="mark-noshow-btn" class="btn btn-crimson" type="button">No-Show</button>
             </div>
+            <button id="serving-write-rx-btn" class="btn btn-secondary full-width" type="button">Write Prescription &amp; Advisory</button>
 
             <div class="specific-call-row">
               <input id="specific-token-input" type="number" min="1" max="999999" placeholder="Call specific # (e.g. 12)" class="field-input mono" />
@@ -151,6 +153,171 @@
             </div>
             <input id="queue-search" type="search" placeholder="Search token #, patient name, or room..." class="field-input" />
             <div id="queue-list" class="queue-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: PRESCRIPTION & MEDICINE ADVISORY -->
+      <section id="tab-rx" class="tab-panel hidden">
+        <div class="grid-2">
+          <form id="rx-form" class="card form-stack">
+            <div class="card-head">
+              <div>
+                <h2 id="rx-form-heading">New Prescription &amp; Advisory</h2>
+                <div class="page-sub" id="rx-linked-badge">Walk-in / Manual entry</div>
+              </div>
+              <div class="row-actions">
+                <button type="button" id="rx-load-serving-btn" class="btn btn-secondary">Load Serving</button>
+                <button type="button" id="rx-clear-btn" class="btn btn-outline">Clear</button>
+              </div>
+            </div>
+
+            <div class="field-row">
+              <div class="field-group flex-1">
+                <label for="rx-doctor-input">Doctor / Desk Name</label>
+                <input id="rx-doctor-input" type="text" maxlength="80" placeholder="Dr Ali Khan" class="field-input" />
+              </div>
+              <div class="field-group" style="width:140px">
+                <label for="rx-token-num-input">Token # (Opt)</label>
+                <input id="rx-token-num-input" type="number" min="0" max="999999" placeholder="0" class="field-input mono" />
+              </div>
+            </div>
+
+            <div class="field-row">
+              <div class="field-group flex-1">
+                <label for="rx-patient-input">Patient Name *</label>
+                <input id="rx-patient-input" type="text" maxlength="100" required placeholder="Patient full name" class="field-input" />
+              </div>
+              <div class="field-group" style="width:160px">
+                <label for="rx-age-gender-input">Age / Gender</label>
+                <input id="rx-age-gender-input" type="text" maxlength="40" placeholder="32 / Male" class="field-input" />
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="rx-vitals-input">Vitals (BP / Temp / Pulse / Wt)</label>
+              <input id="rx-vitals-input" type="text" maxlength="120" placeholder="BP 120/80 · Temp 99°F · Wt 68kg" class="field-input" />
+            </div>
+
+            <div class="field-group">
+              <label for="rx-diagnosis-input">Symptoms / Diagnosis</label>
+              <textarea id="rx-diagnosis-input" rows="2" maxlength="300" placeholder="Chief complaint or clinical diagnosis..." class="field-input"></textarea>
+            </div>
+
+            <div class="billing-box">
+              <div class="card-head" style="margin-bottom:4px">
+                <label style="font-weight:800;font-size:13px;color:var(--indigo)">&#8478; Medicines (<span id="rx-med-count">0</span>)</label>
+              </div>
+              <div id="rx-meds-list" class="rx-meds-list"></div>
+
+              <div class="field-row">
+                <div class="field-group flex-1">
+                  <label for="rx-med-name">Medicine Name</label>
+                  <input id="rx-med-name" type="text" maxlength="100" placeholder="Tab Panadol" class="field-input" />
+                </div>
+                <div class="field-group" style="width:130px">
+                  <label for="rx-med-dosage">Strength / Dose</label>
+                  <input id="rx-med-dosage" type="text" maxlength="60" placeholder="500mg" class="field-input" />
+                </div>
+              </div>
+              <div class="field-row-3">
+                <div class="field-group">
+                  <label for="rx-med-freq">Frequency</label>
+                  <select id="rx-med-freq" class="field-input">
+                    <option>1-0-1</option>
+                    <option>1-1-1</option>
+                    <option>1-0-0</option>
+                    <option>0-0-1</option>
+                    <option>OD</option>
+                    <option>BD</option>
+                    <option>TDS</option>
+                    <option>QID</option>
+                    <option>SOS</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label for="rx-med-duration">Duration</label>
+                  <select id="rx-med-duration" class="field-input">
+                    <option>3 Days</option>
+                    <option selected>5 Days</option>
+                    <option>7 Days</option>
+                    <option>10 Days</option>
+                    <option>14 Days</option>
+                    <option>1 Month</option>
+                    <option>Continue</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label for="rx-med-inst">Instruction</label>
+                  <input id="rx-med-inst" type="text" maxlength="120" value="After meal / کھانے کے بعد" class="field-input" />
+                </div>
+              </div>
+              <div class="chip-row" id="rx-inst-chips">
+                <button type="button" class="chip" data-inst="After meal / کھانے کے بعد">After meal</button>
+                <button type="button" class="chip" data-inst="Before meal / کھانے سے پہلے">Before meal</button>
+                <button type="button" class="chip" data-inst="At bedtime / سوتے وقت">Bedtime</button>
+                <button type="button" class="chip" data-inst="Empty stomach / خالی پیٹ">Empty stomach</button>
+                <button type="button" class="chip" data-inst="As needed / ضرورت کے وقت">SOS</button>
+              </div>
+              <button type="button" id="rx-add-med-btn" class="btn btn-secondary full-width">+ Add Medicine</button>
+            </div>
+
+            <div class="field-group">
+              <label>Quick Medicine Advisory Templates</label>
+              <div class="chip-row" id="rx-advice-chips">
+                <button type="button" class="chip" data-adv="Drink plenty of warm fluids &amp; take bed rest.">+ Rest &amp; Fluids</button>
+                <button type="button" class="chip" data-adv="Avoid oily, spicy &amp; fried food.">+ Light Diet</button>
+                <button type="button" class="chip" data-adv="Complete full antibiotic course; do not stop early.">+ Full Course</button>
+                <button type="button" class="chip" data-adv="Monitor blood pressure daily &amp; reduce salt intake.">+ BP Care</button>
+                <button type="button" class="chip" data-adv="گرم پانی، سوپ اور مکمل آرام کریں۔ تلی ہوئی چیزوں سے پرہیز کریں۔">+ اردو ہدایت</button>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="rx-advisory-input">Medicine Advisory, Diet &amp; Precautions</label>
+              <textarea id="rx-advisory-input" rows="3" maxlength="800" placeholder="Food cautions, precautions, red-flag warning signs..." class="field-input"></textarea>
+            </div>
+
+            <div class="field-row">
+              <div class="field-group flex-1">
+                <label for="rx-labs-input">Recommended Lab Tests</label>
+                <input id="rx-labs-input" type="text" maxlength="300" placeholder="e.g. CBC, Fasting Sugar, LFTs" class="field-input" />
+              </div>
+              <div class="field-group" style="width:180px">
+                <label for="rx-followup-input">Follow-Up</label>
+                <input id="rx-followup-input" type="text" maxlength="40" placeholder="After 5 days" class="field-input" />
+              </div>
+            </div>
+
+            <button type="submit" id="rx-save-btn" class="btn btn-primary btn-lg full-width">Save Prescription (Cloud Sync)</button>
+            <div class="btn-grid-2">
+              <button type="button" id="rx-print-thermal-btn" class="btn btn-outline">Thermal Receipt (80mm)</button>
+              <button type="button" id="rx-print-a4-btn" class="btn btn-dark">Full Page PDF (A4)</button>
+            </div>
+            <button type="button" id="rx-copy-text-btn" class="btn btn-outline full-width">Copy Prescription Text (WhatsApp)</button>
+          </form>
+
+          <div class="form-stack">
+            <div class="card slip-card">
+              <div class="card-head" style="margin-bottom:0">
+                <span class="slip-header">Live Receipt / Prescription Preview</span>
+                <div class="seg-group">
+                  <button type="button" class="seg-btn active" id="rx-prev-thermal-btn">Thermal</button>
+                  <button type="button" class="seg-btn" id="rx-prev-a4-btn">Full Page</button>
+                </div>
+              </div>
+              <div id="rx-live-preview" class="rx-preview-box">
+                <div class="empty-msg">Type patient details &amp; add medicines to preview prescription.</div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>Saved Prescriptions (<span id="rx-history-count">0</span>)</h2>
+              </div>
+              <input id="rx-search" type="search" placeholder="Search patient, diagnosis, or token #..." class="field-input full-width" />
+              <div id="rx-history-list" class="queue-list"></div>
+            </div>
           </div>
         </div>
       </section>

@@ -352,6 +352,35 @@
         "pendingDues", "expectedDrawerCash", "actualDrawerCash", "variance",
         "tokenCount", "notes", "closedAtMillis", "createdAt", "updatedAt"
       ]
+    },
+    "ClinicPrescription": {
+      "title": "ClinicPrescription",
+      "description": "Cloud-synced doctor prescription and medicine advisory record linked optionally to a queue token.",
+      "type": "object",
+      "properties": {
+        "rxId": { "type": "integer" },
+        "tokenId": { "type": "integer" },
+        "tokenNumber": { "type": "integer" },
+        "deskId": { "type": "integer" },
+        "doctorName": { "type": "string" },
+        "patientName": { "type": "string" },
+        "patientAgeGender": { "type": "string" },
+        "vitals": { "type": "string" },
+        "diagnosis": { "type": "string" },
+        "medicines": { "type": "array", "description": "List of medicine objects with name, dosage, frequency, duration, instruction." },
+        "advisoryNotes": { "type": "string" },
+        "labTests": { "type": "string" },
+        "followUpDate": { "type": "string" },
+        "issuedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": [
+        "rxId", "tokenId", "tokenNumber", "deskId",
+        "doctorName", "patientName", "patientAgeGender", "vitals",
+        "diagnosis", "medicines", "advisoryNotes", "labTests",
+        "followUpDate", "issuedAtMillis", "createdAt", "updatedAt"
+      ]
     }
   },
   "auth": {
@@ -397,6 +426,10 @@
     "/clinics/{ownerUid}/closings/{closingId}": {
       "schema": { "$ref": "#/entities/ClinicClosing" },
       "description": "Owner-scoped end-of-day cash reconciliation snapshots."
+    },
+    "/clinics/{ownerUid}/prescriptions/{rxId}": {
+      "schema": { "$ref": "#/entities/ClinicPrescription" },
+      "description": "Owner-scoped doctor prescriptions and medicine advisory records synced across phone and laptop dashboard."
     }
   }
 }

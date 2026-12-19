@@ -498,6 +498,50 @@ service cloud.firestore {
       allow delete: if isClinicOwner(ownerUid);
     }
 
+    function isValidClinicPrescription(data) {
+      return data.keys().hasAll([
+          'rxId', 'tokenId', 'tokenNumber', 'deskId',
+          'doctorName', 'patientName', 'patientAgeGender', 'vitals',
+          'diagnosis', 'medicines', 'advisoryNotes', 'labTests',
+          'followUpDate', 'issuedAtMillis', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'rxId', 'tokenId', 'tokenNumber', 'deskId',
+          'doctorName', 'patientName', 'patientAgeGender', 'vitals',
+          'diagnosis', 'medicines', 'advisoryNotes', 'labTests',
+          'followUpDate', 'issuedAtMillis', 'createdAt', 'updatedAt'
+        ])
+        && data.rxId is int && data.rxId >= 1
+        && data.tokenId is int && data.tokenId >= 0
+        && data.tokenNumber is int && data.tokenNumber >= 0 && data.tokenNumber <= 999999
+        && data.deskId is int && data.deskId >= 1
+        && data.doctorName is string && data.doctorName.size() <= 80
+        && data.patientName is string && data.patientName.size() >= 1 && data.patientName.size() <= 100
+        && data.patientAgeGender is string && data.patientAgeGender.size() <= 40
+        && data.vitals is string && data.vitals.size() <= 120
+        && data.diagnosis is string && data.diagnosis.size() <= 300
+        && data.medicines is list && data.medicines.size() <= 25
+        && data.advisoryNotes is string && data.advisoryNotes.size() <= 800
+        && data.labTests is string && data.labTests.size() <= 300
+        && data.followUpDate is string && data.followUpDate.size() <= 40
+        && data.issuedAtMillis is int && data.issuedAtMillis >= 0 && data.issuedAtMillis <= 9999999999999
+        && isValidPastOrNow(data.createdAt)
+        && isValidPastOrNow(data.updatedAt);
+    }
+
+    match /clinics/{ownerUid}/prescriptions/{rxId} {
+      allow read: if isClinicOwner(ownerUid);
+      allow create: if isClinicOwner(ownerUid)
+        && isNumericId(rxId)
+        && isValidClinicPrescription(request.resource.data);
+      allow update: if isClinicOwner(ownerUid)
+        && isNumericId(rxId)
+        && isValidClinicPrescription(request.resource.data)
+        && request.resource.data.rxId == resource.data.rxId
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isClinicOwner(ownerUid);
+    }
+
     // ─── Default Deny Catch-All ────────────────────────────────────────────────
     match /{document=**} {
       allow read, write: if false;

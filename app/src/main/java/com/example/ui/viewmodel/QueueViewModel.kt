@@ -21,6 +21,7 @@ import com.example.data.model.IssueTokenRequest
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentStatus
 import com.example.data.model.PaymentUpdateRequest
+import com.example.data.model.PrescriptionItem
 import com.example.data.model.ServiceCategory
 import com.example.data.model.TokenItem
 import com.example.data.model.TokenStatus
@@ -80,7 +81,8 @@ data class ClinicQueueUiState(
     val lastSyncedAtMillis: Long? = null,
     val isRefreshingCloud: Boolean = false,
     val expenses: List<ExpenseItem> = emptyList(),
-    val closings: List<DailyClosingRecord> = emptyList()
+    val closings: List<DailyClosingRecord> = emptyList(),
+    val prescriptions: List<PrescriptionItem> = emptyList()
 ) {
     val allTokens: List<TokenItem>
         get() = buildList {
@@ -170,6 +172,7 @@ class QueueViewModel(
         val settings: ClinicSettings,
         val expenses: List<ExpenseItem>,
         val closings: List<DailyClosingRecord>,
+        val prescriptions: List<PrescriptionItem>,
         val seeded: Boolean
     )
 
@@ -198,8 +201,13 @@ class QueueViewModel(
             if (err is CancellationException) throw err
             localFlowError.value = err.message ?: "Closings sync interrupted"
             emit(emptyList())
+        },
+        repository.prescriptionsFlow.catch { err ->
+            if (err is CancellationException) throw err
+            localFlowError.value = err.message ?: "Prescriptions sync interrupted"
+            emit(emptyList())
         }
-    ) { expenses, closings -> expenses to closings }
+    ) { expenses, closings, prescriptions -> Triple(expenses, closings, prescriptions) }
 
     private val coreDataFlow = combine(
         repository.tokensFlow.catch { err ->
@@ -220,7 +228,7 @@ class QueueViewModel(
         accountingDataFlow,
         isSeeded
     ) { tokens, desks, settings, accounting, seeded ->
-        CoreData(tokens, desks, settings, accounting.first, accounting.second, seeded)
+        CoreData(tokens, desks, settings, accounting.first, accounting.second, accounting.third, seeded)
     }
 
     private data class SyncMetaState(
@@ -352,7 +360,8 @@ class QueueViewModel(
             lastSyncedAtMillis = syncMeta.lastSyncedAt,
             isRefreshingCloud = syncMeta.isRefreshing,
             expenses = core.expenses,
-            closings = core.closings
+            closings = core.closings,
+            prescriptions = core.prescriptions
         )
     }.stateIn(
         scope = viewModelScope,
@@ -661,6 +670,24 @@ class QueueViewModel(
         runCloudAction {
             repository.deleteClosing(closingId)
             snackbarMessage.value = "Closing record removed"
+        }
+    }
+
+    fun savePrescription(
+        prescription: PrescriptionItem,
+        onSaved: (PrescriptionItem) -> Unit = {}
+    ) {
+        runCloudAction {
+            val saved = repository.savePrescription(prescription)
+            snackbarMessage.value = "Prescription saved for ${saved.patientName}"
+            onSaved(saved)
+        }
+    }
+
+    fun deletePrescription(rxId: Long) {
+        runCloudAction {
+            repository.deletePrescription(rxId)
+            snackbarMessage.value = "Prescription deleted"
         }
     }
 

@@ -14,6 +14,7 @@ import com.example.data.model.ExpenseCategory
 import com.example.data.model.ExpenseItem
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentStatus
+import com.example.data.model.PrescriptionItem
 import com.example.data.model.ServiceCategory
 import com.example.data.model.TokenBillingMath
 import com.example.data.model.TokenItem
@@ -58,8 +59,10 @@ class RoomQueueRepository(
     private val deskMetaOverlay = MutableStateFlow<Map<Long, DeskMeta>>(emptyMap())
     private val expensesState = MutableStateFlow<List<ExpenseItem>>(emptyList())
     private val closingsState = MutableStateFlow<List<DailyClosingRecord>>(emptyList())
+    private val prescriptionsState = MutableStateFlow<List<PrescriptionItem>>(emptyList())
     private val defaultFees = MutableStateFlow(Triple(500, 300, 0))
     private var nextExpenseId = 1L
+    private var nextRxId = 1L
 
     private val _announcements = MutableSharedFlow<CallAnnouncementEvent>(extraBufferCapacity = 16)
     override val announcements: SharedFlow<CallAnnouncementEvent> = _announcements.asSharedFlow()
@@ -105,6 +108,7 @@ class RoomQueueRepository(
 
     override val expensesFlow: Flow<List<ExpenseItem>> = expensesState
     override val closingsFlow: Flow<List<DailyClosingRecord>> = closingsState
+    override val prescriptionsFlow: Flow<List<PrescriptionItem>> = prescriptionsState
 
     override suspend fun ensureSeeded(initialClinicName: String) {
         mutex.withLock {
@@ -661,6 +665,26 @@ class RoomQueueRepository(
                     chimeEnabled = config.chimeEnabled
                 )
             )
+        }
+    }
+
+    override suspend fun savePrescription(prescription: PrescriptionItem): PrescriptionItem {
+        return mutex.withLock {
+            val isNew = prescription.id <= 0L
+            val id = if (isNew) nextRxId++ else prescription.id
+            val saved = prescription.copy(
+                id = id,
+                patientName = prescription.patientName.trim().ifBlank { "Patient" }
+            )
+            val rest = prescriptionsState.value.filterNot { it.id == id }
+            prescriptionsState.value = (listOf(saved) + rest).sortedByDescending { it.issuedAtMillis }
+            saved
+        }
+    }
+
+    override suspend fun deletePrescription(rxId: Long) {
+        mutex.withLock {
+            prescriptionsState.value = prescriptionsState.value.filterNot { it.id == rxId }
         }
     }
 }

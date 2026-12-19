@@ -73,6 +73,11 @@ const state = {
   tokens: [],
   expenses: [],
   closings: [],
+  prescriptions: [],
+  rxDraftMeds: [],
+  rxEditingId: 0,
+  rxLinkedTokenId: 0,
+  rxPreviewMode: 'thermal',
   queueFilter: 'WAITING',
   issueCategory: 'Doctor',
   issuePayStatus: 'PAID',
@@ -521,6 +526,9 @@ function initFirebase() {
       document.querySelector('.nav-item[data-tab="call"]')?.click();
     }
     if (!user) {
+      state.prescriptions = [];
+      clearRxForm();
+      renderRxHistory();
       $('auth-screen').classList.remove('hidden');
       $('app-shell').classList.add('hidden');
       return;
@@ -557,10 +565,12 @@ function clinicRefs() {
     tokensCol: collection(state.db, 'clinics', uid, 'tokens'),
     expensesCol: collection(state.db, 'clinics', uid, 'expenses'),
     closingsCol: collection(state.db, 'clinics', uid, 'closings'),
+    prescriptionsCol: collection(state.db, 'clinics', uid, 'prescriptions'),
     deskDoc: (id) => doc(state.db, 'clinics', uid, 'desks', String(id)),
     tokenDoc: (id) => doc(state.db, 'clinics', uid, 'tokens', String(id)),
     expenseDoc: (id) => doc(state.db, 'clinics', uid, 'expenses', String(id)),
     closingDoc: (dateKey) => doc(state.db, 'clinics', uid, 'closings', String(dateKey)),
+    prescriptionDoc: (id) => doc(state.db, 'clinics', uid, 'prescriptions', String(id)),
   };
 }
 
@@ -681,6 +691,37 @@ function parseClosingDoc(docSnap) {
   };
 }
 
+function parsePrescriptionDoc(docSnap) {
+  const d = docSnap.data();
+  const meds = Array.isArray(d.medicines)
+    ? d.medicines
+        .filter((m) => m && typeof m.name === 'string' && m.name.trim())
+        .map((m) => ({
+          name: String(m.name || '').trim().slice(0, 100),
+          dosage: String(m.dosage || '').trim().slice(0, 60),
+          frequency: String(m.frequency || '').trim().slice(0, 40),
+          duration: String(m.duration || '').trim().slice(0, 40),
+          instruction: String(m.instruction || '').trim().slice(0, 120),
+        }))
+    : [];
+  return {
+    id: Number(d.rxId || docSnap.id),
+    tokenId: Number(d.tokenId || 0),
+    tokenNumber: Number(d.tokenNumber || 0),
+    deskId: Number(d.deskId || 1),
+    doctorName: String(d.doctorName || ''),
+    patientName: String(d.patientName || 'Patient'),
+    patientAgeGender: String(d.patientAgeGender || ''),
+    vitals: String(d.vitals || ''),
+    diagnosis: String(d.diagnosis || ''),
+    medicines: meds,
+    advisoryNotes: String(d.advisoryNotes || ''),
+    labTests: String(d.labTests || ''),
+    followUpDate: String(d.followUpDate || ''),
+    issuedAtMillis: Number(d.issuedAtMillis || Date.now()),
+  };
+}
+
 async function forceRefreshFromServer() {
   if (!state.user) return;
   const btn = $('force-refresh-btn');
@@ -692,12 +733,13 @@ async function forceRefreshFromServer() {
   try {
     await ensureSeeded();
     const refs = clinicRefs();
-    const [sSnap, dSnap, tSnap, eSnap, cSnap] = await Promise.all([
+    const [sSnap, dSnap, tSnap, eSnap, cSnap, rxSnap] = await Promise.all([
       getDoc(refs.settingsDoc),
       getDocsFromServer(refs.desksCol),
       getDocsFromServer(refs.tokensCol),
       getDocsFromServer(refs.expensesCol),
       getDocsFromServer(refs.closingsCol),
+      getDocsFromServer(refs.prescriptionsCol),
     ]);
     if (sSnap.exists()) {
       const d = sSnap.data();
@@ -718,6 +760,7 @@ async function forceRefreshFromServer() {
     state.tokens = tSnap.docs.map(parseTokenDoc).sort((a, b) => a.tokenNumber - b.tokenNumber || a.id - b.id);
     state.expenses = eSnap.docs.map(parseExpenseDoc).sort((a, b) => b.spentAtMillis - a.spentAtMillis);
     state.closings = cSnap.docs.map(parseClosingDoc).sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+    state.prescriptions = rxSnap.docs.map(parsePrescriptionDoc).sort((a, b) => b.issuedAtMillis - a.issuedAtMillis);
     cleanupListeners();
     startListeners();
     if (state.isAdmin) startAdminListeners();
@@ -804,6 +847,14 @@ function startListeners() {
       setSyncStatus('live');
       renderAll();
     }, (err) => reportError('Closings sync error', err))
+  );
+
+  state.unsubs.push(
+    onSnapshot(refs.prescriptionsCol, (snap) => {
+      state.prescriptions = snap.docs.map(parsePrescriptionDoc).sort((a, b) => b.issuedAtMillis - a.issuedAtMillis);
+      setSyncStatus('live');
+      renderRxHistory();
+    }, (err) => reportError('Prescriptions sync error', err))
   );
 }
 
@@ -1696,11 +1747,14 @@ function renderAll() {
     $('serving-meta').textContent = serving.patientName ? `${serving.deskName} · ${serving.patientName}` : serving.deskName;
     $('serving-payment').textContent = formatPaymentLabel(serving);
     $('serving-payment').style.color = serving.paymentStatus === 'PAID' ? '#059669' : serving.paymentStatus === 'REFUNDED' ? '#DC2626' : (serving.paymentStatus === 'PENDING' || serving.paymentStatus === 'PARTIAL') ? '#D97706' : '#2E93CF';
+    $('serving-write-rx-btn').disabled = false;
   } else {
     $('serving-number').textContent = '—';
     $('serving-meta').textContent = 'No patient currently at desk';
     $('serving-payment').textContent = '';
+    $('serving-write-rx-btn').disabled = false;
   }
+  renderRxHistory();
 
   // Queue list
   const search = $('queue-search').value.trim().toLowerCase();
@@ -2522,5 +2576,482 @@ document.querySelectorAll('[data-keydays]').forEach((btn) => {
 $('adm-update-form').onsubmit = adminPublishUpdate;
 $('adm-modal-cancel-btn').onclick = () => $('admin-lic-modal').classList.add('hidden');
 $('adm-modal-save-btn').onclick = saveAdminLicenseModal;
+
+/* ─── Prescription & Medicine Advisory (Synced + Thermal & Full-Page A4 PDF) ─── */
+function getRxDraft() {
+  const meds = state.rxDraftMeds.slice();
+  const pendingName = ($('rx-med-name')?.value || '').trim();
+  if (pendingName) {
+    meds.push({
+      name: pendingName.slice(0, 100),
+      dosage: ($('rx-med-dosage')?.value || '').trim().slice(0, 60),
+      frequency: ($('rx-med-freq')?.value || '1-0-1').trim().slice(0, 40),
+      duration: ($('rx-med-duration')?.value || '5 Days').trim().slice(0, 40),
+      instruction: ($('rx-med-inst')?.value || '').trim().slice(0, 120),
+    });
+  }
+  const tokNum = clampInt($('rx-token-num-input')?.value || 0, 0, 999999);
+  const existing = state.rxEditingId > 0 ? state.prescriptions.find((x) => x.id === state.rxEditingId) : null;
+  return {
+    id: state.rxEditingId || 0,
+    tokenId: Math.max(0, Number(state.rxLinkedTokenId || 0)),
+    tokenNumber: tokNum,
+    deskId: getActiveDesk().id || 1,
+    doctorName: ($('rx-doctor-input')?.value || '').trim().slice(0, 80) || getActiveDesk().name,
+    patientName: ($('rx-patient-input')?.value || '').trim().slice(0, 100) || (tokNum > 0 ? `Token #${tokNum} Patient` : 'Patient'),
+    patientAgeGender: ($('rx-age-gender-input')?.value || '').trim().slice(0, 40),
+    vitals: ($('rx-vitals-input')?.value || '').trim().slice(0, 120),
+    diagnosis: ($('rx-diagnosis-input')?.value || '').trim().slice(0, 300),
+    medicines: meds.slice(0, 25),
+    advisoryNotes: ($('rx-advisory-input')?.value || '').trim().slice(0, 800),
+    labTests: ($('rx-labs-input')?.value || '').trim().slice(0, 300),
+    followUpDate: ($('rx-followup-input')?.value || '').trim().slice(0, 40),
+    issuedAtMillis: existing ? existing.issuedAtMillis : Date.now(),
+  };
+}
+
+function buildRxShareText(rx) {
+  const lines = [];
+  lines.push(`*${state.settings.clinicName.toUpperCase()}*`);
+  if (rx.doctorName) lines.push(`Doctor: ${rx.doctorName}`);
+  lines.push(`Date: ${new Date(rx.issuedAtMillis).toLocaleString()}`);
+  if (rx.tokenNumber > 0) lines.push(`Token #: ${rx.tokenNumber}`);
+  lines.push(`Patient: ${rx.patientName}${rx.patientAgeGender ? ` (${rx.patientAgeGender})` : ''}`);
+  if (rx.vitals) lines.push(`Vitals: ${rx.vitals}`);
+  if (rx.diagnosis) lines.push(`Diagnosis: ${rx.diagnosis}`);
+  lines.push('', '*Rx / Medicines:*');
+  if (!rx.medicines.length) lines.push('— None listed —');
+  rx.medicines.forEach((m, i) => {
+    const meta = [m.dosage, m.frequency, m.duration].filter(Boolean).join(' · ');
+    lines.push(`${i + 1}. ${m.name}${meta ? ` (${meta})` : ''}`);
+    if (m.instruction) lines.push(`   ↳ ${m.instruction}`);
+  });
+  if (rx.labTests) lines.push('', `*Lab Tests:* ${rx.labTests}`);
+  if (rx.advisoryNotes) lines.push('', '*Medicine Advisory / Advice:*', rx.advisoryNotes);
+  if (rx.followUpDate) lines.push('', `*Follow-Up:* ${rx.followUpDate}`);
+  lines.push('', 'Powered by ML Med Lab · Because We Care');
+  return lines.join('\n');
+}
+
+function printRxThermalWindow(rx) {
+  const win = window.open('', '_blank', 'width=360,height=720');
+  if (!win) { showToast('Allow popups to print thermal receipt'); return; }
+  const medsHtml = rx.medicines.length
+    ? rx.medicines.map((m, i) => {
+        const meta = [m.dosage, m.frequency, m.duration].filter(Boolean).join(' | ');
+        return `<div class="med">
+          <div class="med-name">${i + 1}. ${escapeHtml(m.name)}</div>
+          ${meta ? `<div class="med-meta">${escapeHtml(meta)}</div>` : ''}
+          ${m.instruction ? `<div class="med-inst">&rarr; ${escapeHtml(m.instruction)}</div>` : ''}
+        </div>`;
+      }).join('')
+    : '<div class="muted">No medicines listed.</div>';
+
+  const logoSrc = new URL('./medlab_logo.png', window.location.href).href;
+  win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"/>
+    <title>Rx_Thermal_${rx.tokenNumber > 0 ? rx.tokenNumber : rx.id}</title>
+    <style>
+      @page{size:80mm auto;margin:2mm}
+      *{box-sizing:border-box}
+      body{font-family:'Courier New',Arial,sans-serif;color:#000;margin:0 auto;padding:8px 6px;max-width:74mm;font-size:11px;line-height:1.35}
+      .center{text-align:center}.clinic{font-size:14px;font-weight:900;text-transform:uppercase}.sub{font-size:10px;font-weight:700}
+      .tag{display:inline-block;border:1px solid #000;padding:2px 8px;font-weight:900;font-size:10px;margin:5px 0}
+      hr{border:none;border-top:1px dashed #000;margin:7px 0}
+      .row{display:flex;justify-content:space-between;gap:6px;font-size:10.5px}
+      .sec{font-size:11px;font-weight:900;text-transform:uppercase;border-bottom:1px solid #000;padding-bottom:2px;margin:5px 0 3px}
+      .med{padding:4px 0;border-bottom:1px dotted #555}.med:last-child{border-bottom:none}
+      .med-name{font-weight:900;font-size:11.5px}.med-meta{font-size:10px;font-weight:700}.med-inst{font-size:10px}
+      .box{border:1px dashed #000;padding:5px 6px;white-space:pre-wrap;font-size:10.5px}
+      .muted{color:#333;font-size:10px}.footer{text-align:center;margin-top:8px;font-size:9.5px}
+    </style></head><body onload="window.print()">
+    <div class="center">
+      <img src="${logoSrc}" alt="ML Med Lab" style="max-height:26px;max-width:150px;object-fit:contain;margin-bottom:4px" />
+      <div class="clinic">${escapeHtml(state.settings.clinicName)}</div>
+      ${rx.doctorName ? `<div class="sub">${escapeHtml(rx.doctorName)}</div>` : ''}
+      <div class="tag">PRESCRIPTION / ADVISORY</div>
+    </div>
+    <hr/>
+    <div class="row"><span><strong>Token:</strong> ${rx.tokenNumber > 0 ? '#' + rx.tokenNumber : 'Walk-in'}</span><span>${escapeHtml(new Date(rx.issuedAtMillis).toLocaleString())}</span></div>
+    <div><strong>Patient:</strong> ${escapeHtml(rx.patientName)}${rx.patientAgeGender ? ` (${escapeHtml(rx.patientAgeGender)})` : ''}</div>
+    ${rx.vitals ? `<div><strong>Vitals:</strong> ${escapeHtml(rx.vitals)}</div>` : ''}
+    ${rx.diagnosis ? `<div><strong>Diagnosis:</strong> ${escapeHtml(rx.diagnosis)}</div>` : ''}
+    <hr/>
+    <div class="sec">&#8478; Medicines</div>
+    ${medsHtml}
+    ${rx.labTests ? `<div class="sec">Recommended Lab Tests</div><div style="white-space:pre-wrap">${escapeHtml(rx.labTests)}</div>` : ''}
+    ${rx.advisoryNotes ? `<div class="sec">Medicine Advisory &amp; Advice</div><div class="box">${escapeHtml(rx.advisoryNotes)}</div>` : ''}
+    ${rx.followUpDate ? `<hr/><div class="center"><strong>Follow-Up: ${escapeHtml(rx.followUpDate)}</strong></div>` : ''}
+    <hr/>
+    <div class="footer">
+      <div style="margin-bottom:14px">Doctor Signature: ________________</div>
+      <div><strong>Get Well Soon!</strong></div>
+      <div>ML Med Lab &middot; Because We Care</div>
+    </div>
+    </body></html>`);
+  win.document.close();
+}
+
+function printRxFullPageWindow(rx) {
+  const win = window.open('', '_blank', 'width=920,height=980');
+  if (!win) { showToast('Allow popups to print full-page PDF'); return; }
+  const logoSrc = new URL('./medlab_logo.png', window.location.href).href;
+  const rows = rx.medicines.length
+    ? rx.medicines.map((m, i) => `<tr>
+        <td style="text-align:center;font-weight:700">${i + 1}</td>
+        <td><strong>${escapeHtml(m.name)}</strong>${m.dosage ? `<div class="sm">${escapeHtml(m.dosage)}</div>` : ''}</td>
+        <td class="mono">${escapeHtml(m.frequency || '—')}</td>
+        <td>${escapeHtml(m.duration || '—')}</td>
+        <td>${escapeHtml(m.instruction || '—')}</td>
+      </tr>`).join('')
+    : '<tr><td colspan="5" style="text-align:center;color:#64748B;padding:16px">No medicines listed on this prescription.</td></tr>';
+
+  win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"/>
+    <title>Prescription_${rx.tokenNumber > 0 ? rx.tokenNumber : rx.id}</title>
+    <style>
+      @page{size:A4;margin:12mm}
+      *{box-sizing:border-box}
+      body{font-family:Arial,'Segoe UI',sans-serif;color:#0F172A;margin:0;font-size:12.5px;line-height:1.45}
+      .page{min-height:268mm;display:flex;flex-direction:column;border:1.5px solid #DCE8F2;border-radius:10px;overflow:hidden}
+      .header{background:linear-gradient(135deg,#165A8A 0%,#2E93CF 100%);color:#fff;padding:18px 22px;display:flex;justify-content:space-between;align-items:center}
+      .clinic{font-size:22px;font-weight:800}.doc{font-size:13px;opacity:.92;margin-top:3px;font-weight:600}
+      .logo-box{background:#fff;padding:6px 12px;border-radius:8px;display:flex;align-items:center}
+      .meta{display:grid;grid-template-columns:2fr 1.2fr 1fr 1.3fr;gap:10px;background:#F2F7FB;border-bottom:1.5px solid #DCE8F2;padding:12px 22px}
+      .lbl{font-size:10px;font-weight:700;text-transform:uppercase;color:#64748B;letter-spacing:.5px}
+      .val{font-size:13px;font-weight:700;margin-top:2px}
+      .content{padding:18px 22px;flex:1}
+      .info-row{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:16px}
+      .card{border:1px solid #DCE8F2;background:#FAFCFE;border-radius:8px;padding:10px 14px}
+      .card .lbl{color:#165A8A}
+      .card .txt{margin-top:4px;white-space:pre-wrap}
+      .rx-head{display:flex;align-items:baseline;gap:8px;border-bottom:2px solid #2E93CF;padding-bottom:5px;margin:8px 0}
+      .rx-sym{font-size:28px;font-weight:900;color:#2E93CF;line-height:1}
+      .rx-ttl{font-size:14px;font-weight:800;color:#165A8A;text-transform:uppercase;letter-spacing:.7px}
+      table{width:100%;border-collapse:collapse;margin-top:6px}
+      th{background:#E8F4FC;color:#165A8A;font-size:11px;text-transform:uppercase;padding:9px 10px;border:1px solid #B7DDF3;text-align:left}
+      td{border:1px solid #DCE8F2;padding:9px 10px;vertical-align:top}
+      .mono{font-family:'Courier New',monospace;font-weight:700}.sm{font-size:11px;color:#64748B;margin-top:2px}
+      .adv{margin-top:18px;border:1.5px solid #2E93CF;background:#F2F7FB;border-radius:8px;padding:12px 14px}
+      .adv-ttl{font-size:11px;font-weight:800;color:#165A8A;text-transform:uppercase;margin-bottom:5px}
+      .follow{margin-top:14px;display:flex;justify-content:space-between;background:#ECFDF5;border:1px solid #A7F3D0;color:#065F46;border-radius:8px;padding:10px 14px;font-weight:700}
+      .footer{border-top:1.5px solid #DCE8F2;padding:16px 22px;display:flex;justify-content:space-between;align-items:flex-end;background:#FAFCFE}
+      .sig{text-align:center;min-width:190px}.sig-line{border-top:1.5px solid #0F172A;margin-top:32px;padding-top:5px;font-size:11.5px;font-weight:700}
+      .foot-brand{font-size:11px;color:#64748B}
+    </style></head><body onload="window.print()">
+    <div class="page">
+      <div class="header">
+        <div>
+          <div class="clinic">${escapeHtml(state.settings.clinicName)}</div>
+          <div class="doc">${escapeHtml(rx.doctorName || 'Medical Consultation & Prescription')}</div>
+        </div>
+        <div class="logo-box"><img src="${logoSrc}" alt="ML Med Lab" style="max-height:44px;max-width:185px;object-fit:contain" /></div>
+      </div>
+      <div class="meta">
+        <div><div class="lbl">Patient Name</div><div class="val">${escapeHtml(rx.patientName)}</div></div>
+        <div><div class="lbl">Age / Gender</div><div class="val">${escapeHtml(rx.patientAgeGender || '—')}</div></div>
+        <div><div class="lbl">Token #</div><div class="val mono">${rx.tokenNumber > 0 ? '#' + rx.tokenNumber : 'Walk-in'}</div></div>
+        <div><div class="lbl">Date &amp; Time</div><div class="val">${escapeHtml(new Date(rx.issuedAtMillis).toLocaleString())}</div></div>
+      </div>
+      <div class="content">
+        ${(rx.vitals || rx.diagnosis) ? `<div class="info-row">
+          <div class="card"><div class="lbl">Clinical Vitals</div><div class="txt">${escapeHtml(rx.vitals || 'Not recorded')}</div></div>
+          <div class="card"><div class="lbl">Symptoms / Diagnosis</div><div class="txt">${escapeHtml(rx.diagnosis || 'Not specified')}</div></div>
+        </div>` : ''}
+        <div class="rx-head"><span class="rx-sym">&#8478;</span><span class="rx-ttl">Prescribed Medicines</span></div>
+        <table>
+          <thead><tr><th style="width:38px;text-align:center">#</th><th>Medicine &amp; Strength</th><th style="width:95px">Frequency</th><th style="width:90px">Duration</th><th>Instructions / Timing</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+        ${rx.labTests ? `<div class="card" style="margin-top:16px"><div class="lbl">Recommended Laboratory Tests</div><div class="txt">${escapeHtml(rx.labTests)}</div></div>` : ''}
+        ${rx.advisoryNotes ? `<div class="adv"><div class="adv-ttl">Medicine Advisory &amp; Patient Precautions</div><div style="white-space:pre-wrap">${escapeHtml(rx.advisoryNotes)}</div></div>` : ''}
+        ${rx.followUpDate ? `<div class="follow"><span>Recommended Follow-Up Visit</span><span>${escapeHtml(rx.followUpDate)}</span></div>` : ''}
+      </div>
+      <div class="footer">
+        <div class="foot-brand"><strong>Rx ID:</strong> #${rx.id}<br/>Clinic Queue &middot; <strong>ML Med Lab — Because We Care</strong></div>
+        <div class="sig"><div class="sig-line">${escapeHtml(rx.doctorName || 'Authorized Doctor Signature')}</div></div>
+      </div>
+    </div></body></html>`);
+  win.document.close();
+}
+
+function renderRxDraftMeds() {
+  const list = $('rx-meds-list');
+  if (!list) return;
+  $('rx-med-count').textContent = state.rxDraftMeds.length;
+  if (!state.rxDraftMeds.length) {
+    list.innerHTML = '';
+  } else {
+    list.innerHTML = state.rxDraftMeds.map((m, i) => `
+      <div class="rx-med-row">
+        <div>
+          <strong>${i + 1}. ${escapeHtml(m.name)}${m.dosage ? ' · ' + escapeHtml(m.dosage) : ''}</strong>
+          <div class="q-sub">${escapeHtml([m.frequency, m.duration, m.instruction].filter(Boolean).join(' · '))}</div>
+        </div>
+        <button type="button" class="btn btn-outline" data-rxdelmed="${i}" style="padding:4px 8px;font-size:11px">Remove</button>
+      </div>`).join('');
+    list.querySelectorAll('[data-rxdelmed]').forEach((b) => {
+      b.onclick = () => {
+        state.rxDraftMeds.splice(Number(b.dataset.rxdelmed), 1);
+        renderRxDraftMeds();
+      };
+    });
+  }
+  renderRxLivePreview();
+}
+
+function renderRxLivePreview() {
+  const box = $('rx-live-preview');
+  if (!box) return;
+  const rx = getRxDraft();
+  if (state.rxPreviewMode === 'thermal') {
+    box.innerHTML = `<div class="rx-preview-thermal">
+      <div style="text-align:center">
+        <strong>${escapeHtml(state.settings.clinicName.toUpperCase())}</strong><br/>
+        ${rx.doctorName ? `<span>${escapeHtml(rx.doctorName)}</span><br/>` : ''}
+        <span style="display:inline-block;border:1px solid #000;padding:1px 6px;margin:4px 0;font-weight:700">RX / ADVISORY</span>
+      </div>
+      <div style="border-top:1px dashed #334155;margin:6px 0"></div>
+      <div><strong>Token:</strong> ${rx.tokenNumber > 0 ? '#' + rx.tokenNumber : 'Walk-in'}</div>
+      <div><strong>Patient:</strong> ${escapeHtml(rx.patientName)}${rx.patientAgeGender ? ' (' + escapeHtml(rx.patientAgeGender) + ')' : ''}</div>
+      ${rx.vitals ? `<div><strong>Vitals:</strong> ${escapeHtml(rx.vitals)}</div>` : ''}
+      ${rx.diagnosis ? `<div><strong>Dx:</strong> ${escapeHtml(rx.diagnosis)}</div>` : ''}
+      <div style="border-top:1px dashed #334155;margin:6px 0"></div>
+      <strong>&#8478; Medicines (${rx.medicines.length})</strong>
+      ${rx.medicines.map((m, i) => `<div style="margin-top:4px"><strong>${i + 1}. ${escapeHtml(m.name)}</strong> ${escapeHtml([m.dosage, m.frequency, m.duration].filter(Boolean).join(' | '))}<br/><span>&rarr; ${escapeHtml(m.instruction)}</span></div>`).join('') || '<div class="muted">No medicines yet</div>'}
+      ${rx.advisoryNotes ? `<div style="border:1px dashed #334155;padding:4px;margin-top:6px;white-space:pre-wrap">${escapeHtml(rx.advisoryNotes)}</div>` : ''}
+      ${rx.followUpDate ? `<div style="text-align:center;margin-top:6px"><strong>Follow-Up: ${escapeHtml(rx.followUpDate)}</strong></div>` : ''}
+    </div>`;
+  } else {
+    box.innerHTML = `<div class="rx-preview-a4">
+      <div class="rx-preview-a4-head">
+        <div><strong>${escapeHtml(state.settings.clinicName)}</strong><div style="font-size:11px;opacity:.9">${escapeHtml(rx.doctorName || 'Consultation')}</div></div>
+        <img src="./medlab_logo.png" alt="ML Med Lab" class="rx-preview-a4-logo" />
+      </div>
+      <div class="rx-preview-a4-body">
+        <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+          <span><strong>Patient:</strong> ${escapeHtml(rx.patientName)} ${rx.patientAgeGender ? '(' + escapeHtml(rx.patientAgeGender) + ')' : ''}</span>
+          <span class="mono"><strong>${rx.tokenNumber > 0 ? 'Token #' + rx.tokenNumber : 'Walk-in'}</strong></span>
+        </div>
+        ${rx.vitals ? `<div class="q-sub"><strong>Vitals:</strong> ${escapeHtml(rx.vitals)}</div>` : ''}
+        ${rx.diagnosis ? `<div class="q-sub" style="margin-bottom:8px"><strong>Diagnosis:</strong> ${escapeHtml(rx.diagnosis)}</div>` : ''}
+        <div style="font-weight:800;color:var(--indigo);border-bottom:2px solid var(--blue);padding-bottom:2px;margin-bottom:6px">&#8478; Prescribed Medicines</div>
+        ${rx.medicines.map((m, i) => `<div style="padding:3px 0;border-bottom:1px solid var(--border)"><strong>${i + 1}. ${escapeHtml(m.name)}</strong> ${escapeHtml(m.dosage)} — <span class="mono">${escapeHtml(m.frequency)}</span> · ${escapeHtml(m.duration)} <span class="q-sub">(${escapeHtml(m.instruction)})</span></div>`).join('') || '<div class="q-sub">No medicines added yet.</div>'}
+        ${rx.advisoryNotes ? `<div style="margin-top:8px;padding:6px 8px;background:var(--blue-soft);border-left:3px solid var(--blue);white-space:pre-wrap;font-size:11px"><strong>Advisory:</strong> ${escapeHtml(rx.advisoryNotes)}</div>` : ''}
+        ${rx.followUpDate ? `<div style="margin-top:6px;font-weight:700;color:var(--emerald);font-size:11px">Follow-Up: ${escapeHtml(rx.followUpDate)}</div>` : ''}
+      </div>
+    </div>`;
+  }
+}
+
+function renderRxHistory() {
+  const list = $('rx-history-list');
+  if (!list) return;
+  const q = ($('rx-search')?.value || '').trim().toLowerCase();
+  const filtered = !q ? state.prescriptions : state.prescriptions.filter((rx) =>
+    rx.patientName.toLowerCase().includes(q) ||
+    rx.diagnosis.toLowerCase().includes(q) ||
+    rx.doctorName.toLowerCase().includes(q) ||
+    (rx.tokenNumber > 0 && String(rx.tokenNumber).includes(q))
+  );
+  $('rx-history-count').textContent = filtered.length;
+  if (!filtered.length) {
+    list.innerHTML = '<div class="empty-msg">No saved prescriptions yet.</div>';
+    return;
+  }
+  list.innerHTML = filtered.map((rx) => `<div class="q-item">
+    <div class="q-left">
+      <div class="q-num">${rx.tokenNumber > 0 ? '#' + rx.tokenNumber : 'Rx'}</div>
+      <div>
+        <div class="q-title">${escapeHtml(rx.patientName)}${rx.patientAgeGender ? ' (' + escapeHtml(rx.patientAgeGender) + ')' : ''}</div>
+        <div class="q-sub">${escapeHtml(rx.doctorName)} · ${rx.medicines.length} med(s) · ${formatTime(rx.issuedAtMillis)}</div>
+        ${rx.diagnosis ? `<div class="q-sub">Dx: ${escapeHtml(rx.diagnosis)}</div>` : ''}
+      </div>
+    </div>
+    <div class="q-actions">
+      <button type="button" class="btn btn-outline" data-rxedit="${rx.id}">Edit</button>
+      <button type="button" class="btn btn-secondary" data-rxthermal="${rx.id}">Thermal</button>
+      <button type="button" class="btn btn-dark" data-rxa4="${rx.id}">A4 PDF</button>
+      <button type="button" class="btn btn-crimson" data-rxdel="${rx.id}">Del</button>
+    </div>
+  </div>`).join('');
+
+  list.querySelectorAll('[data-rxedit]').forEach((b) => {
+    b.onclick = () => {
+      const rx = state.prescriptions.find((x) => x.id === Number(b.dataset.rxedit));
+      if (!rx) return;
+      state.rxEditingId = rx.id;
+      state.rxLinkedTokenId = rx.tokenId || 0;
+      $('rx-form-heading').textContent = 'Edit Prescription';
+      $('rx-linked-badge').textContent = rx.tokenNumber > 0 ? `Linked to Token #${rx.tokenNumber}` : 'Walk-in prescription';
+      $('rx-doctor-input').value = rx.doctorName;
+      $('rx-token-num-input').value = rx.tokenNumber > 0 ? rx.tokenNumber : '';
+      $('rx-patient-input').value = rx.patientName;
+      $('rx-age-gender-input').value = rx.patientAgeGender;
+      $('rx-vitals-input').value = rx.vitals;
+      $('rx-diagnosis-input').value = rx.diagnosis;
+      $('rx-advisory-input').value = rx.advisoryNotes;
+      $('rx-labs-input').value = rx.labTests;
+      $('rx-followup-input').value = rx.followUpDate;
+      state.rxDraftMeds = rx.medicines.map((m) => ({ ...m }));
+      renderRxDraftMeds();
+      $('rx-save-btn').textContent = 'Update Prescription (Cloud Sync)';
+    };
+  });
+  list.querySelectorAll('[data-rxthermal]').forEach((b) => {
+    b.onclick = () => {
+      const rx = state.prescriptions.find((x) => x.id === Number(b.dataset.rxthermal));
+      if (rx) printRxThermalWindow(rx);
+    };
+  });
+  list.querySelectorAll('[data-rxa4]').forEach((b) => {
+    b.onclick = () => {
+      const rx = state.prescriptions.find((x) => x.id === Number(b.dataset.rxa4));
+      if (rx) printRxFullPageWindow(rx);
+    };
+  });
+  list.querySelectorAll('[data-rxdel]').forEach((b) => {
+    b.onclick = async () => {
+      const id = Number(b.dataset.rxdel);
+      if (!confirm('Delete this prescription from cloud records?')) return;
+      try {
+        await deleteDoc(clinicRefs().prescriptionDoc(id));
+        if (state.rxEditingId === id) clearRxForm();
+        showToast('Prescription deleted');
+      } catch (err) {
+        reportError('Delete prescription failed', err);
+      }
+    };
+  });
+}
+
+function clearRxForm() {
+  state.rxEditingId = 0;
+  state.rxLinkedTokenId = 0;
+  state.rxDraftMeds = [];
+  $('rx-form').reset();
+  $('rx-doctor-input').value = getActiveDesk().name;
+  $('rx-med-inst').value = 'After meal / کھانے کے بعد';
+  $('rx-form-heading').textContent = 'New Prescription & Advisory';
+  $('rx-linked-badge').textContent = 'Walk-in / Manual entry';
+  $('rx-save-btn').textContent = 'Save Prescription (Cloud Sync)';
+  renderRxDraftMeds();
+}
+
+function loadServingIntoRx() {
+  const serving = state.tokens.find((t) => t.status === 'SERVING');
+  if (!serving) {
+    showToast('No token currently serving — enter patient manually');
+    return;
+  }
+  state.rxEditingId = 0;
+  state.rxLinkedTokenId = serving.id;
+  $('rx-form-heading').textContent = 'New Prescription & Advisory';
+  $('rx-linked-badge').textContent = `Linked to Token #${serving.tokenNumber}`;
+  $('rx-doctor-input').value = serving.deskName || getActiveDesk().name;
+  $('rx-token-num-input').value = serving.tokenNumber;
+  $('rx-patient-input').value = serving.patientName || `Token #${serving.tokenNumber} Patient`;
+  renderRxLivePreview();
+  showToast(`Loaded Token #${serving.tokenNumber} into Prescription`);
+}
+
+// Wire Prescription Tab events
+$('serving-write-rx-btn').onclick = () => {
+  loadServingIntoRx();
+  document.querySelector('.nav-item[data-tab="rx"]')?.click();
+};
+$('rx-load-serving-btn').onclick = loadServingIntoRx;
+$('rx-clear-btn').onclick = clearRxForm;
+$('rx-add-med-btn').onclick = () => {
+  const name = $('rx-med-name').value.trim();
+  if (!name) { showToast('Enter medicine name'); return; }
+  if (state.rxDraftMeds.length >= 25) { showToast('Maximum 25 medicines per prescription'); return; }
+  state.rxDraftMeds.push({
+    name: name.slice(0, 100),
+    dosage: $('rx-med-dosage').value.trim().slice(0, 60),
+    frequency: $('rx-med-freq').value,
+    duration: $('rx-med-duration').value,
+    instruction: $('rx-med-inst').value.trim().slice(0, 120),
+  });
+  $('rx-med-name').value = '';
+  $('rx-med-dosage').value = '';
+  renderRxDraftMeds();
+};
+document.querySelectorAll('#rx-inst-chips .chip').forEach((c) => {
+  c.onclick = () => {
+    $('rx-med-inst').value = c.dataset.inst;
+    renderRxLivePreview();
+  };
+});
+document.querySelectorAll('#rx-advice-chips .chip').forEach((c) => {
+  c.onclick = () => {
+    const el = $('rx-advisory-input');
+    const txt = c.dataset.adv;
+    if (!el.value.includes(txt)) {
+      const next = el.value.trim() ? `${el.value.trim()}\n• ${txt}` : txt;
+      if (next.length <= 800) el.value = next;
+    }
+    renderRxLivePreview();
+  };
+});
+['rx-doctor-input', 'rx-token-num-input', 'rx-patient-input', 'rx-age-gender-input', 'rx-vitals-input', 'rx-diagnosis-input', 'rx-advisory-input', 'rx-labs-input', 'rx-followup-input', 'rx-med-name', 'rx-med-dosage', 'rx-med-inst'].forEach((id) => {
+  $(id)?.addEventListener('input', renderRxLivePreview);
+});
+$('rx-prev-thermal-btn').onclick = () => {
+  state.rxPreviewMode = 'thermal';
+  $('rx-prev-thermal-btn').classList.add('active');
+  $('rx-prev-a4-btn').classList.remove('active');
+  renderRxLivePreview();
+};
+$('rx-prev-a4-btn').onclick = () => {
+  state.rxPreviewMode = 'a4';
+  $('rx-prev-a4-btn').classList.add('active');
+  $('rx-prev-thermal-btn').classList.remove('active');
+  renderRxLivePreview();
+};
+$('rx-search').oninput = renderRxHistory;
+$('rx-print-thermal-btn').onclick = () => printRxThermalWindow(getRxDraft());
+$('rx-print-a4-btn').onclick = () => printRxFullPageWindow(getRxDraft());
+$('rx-copy-text-btn').onclick = () => copyText(buildRxShareText(getRxDraft()), 'Prescription text copied');
+$('rx-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const draft = getRxDraft();
+  const isNew = draft.id <= 0;
+  const rxId = isNew ? genId() : draft.id;
+  const payload = {
+    rxId,
+    tokenId: draft.tokenId,
+    tokenNumber: draft.tokenNumber,
+    deskId: draft.deskId,
+    doctorName: draft.doctorName,
+    patientName: draft.patientName,
+    patientAgeGender: draft.patientAgeGender,
+    vitals: draft.vitals,
+    diagnosis: draft.diagnosis,
+    medicines: draft.medicines,
+    advisoryNotes: draft.advisoryNotes,
+    labTests: draft.labTests,
+    followUpDate: draft.followUpDate,
+    issuedAtMillis: draft.issuedAtMillis,
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    const ref = clinicRefs().prescriptionDoc(rxId);
+    if (isNew) {
+      await setDoc(ref, { ...payload, createdAt: serverTimestamp() });
+    } else {
+      await updateDoc(ref, payload);
+    }
+    state.rxEditingId = rxId;
+    if ($('rx-med-name').value.trim()) {
+      state.rxDraftMeds = draft.medicines;
+      $('rx-med-name').value = '';
+      $('rx-med-dosage').value = '';
+      renderRxDraftMeds();
+    }
+    $('rx-save-btn').textContent = 'Update Prescription (Cloud Sync)';
+    showToast(`Prescription saved for ${draft.patientName}`);
+  } catch (err) {
+    reportError('Save prescription failed', err);
+  }
+};
 
 initFirebase();
