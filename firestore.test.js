@@ -370,3 +370,106 @@ test('app_config/latest allows signed-in reads and admin-only HTTPS updates', as
   await assertFails(admin.collection('app_config').doc('latest').delete());
 });
 
+test('clinic cloud sync settings, desks, and tokens enforce ownership and billing validation', async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore(DB_ID);
+  const alice = testEnv.authenticatedContext('alice', { email: 'alice@test.com', email_verified: true }).firestore(DB_ID);
+  const bob = testEnv.authenticatedContext('bob', { email: 'bob@test.com', email_verified: true }).firestore(DB_ID);
+
+  const validSettings = {
+    clinicName: 'City Care Clinic',
+    activeDeskId: 1,
+    nextTokenNumber: 1,
+    defaultDoctorFee: 500,
+    defaultLabFee: 300,
+    defaultPharmacyFee: 0,
+    voiceLanguage: 'URDU',
+    voiceSpeed: 0.95,
+    chimeEnabled: true,
+    speakOnMobileController: false,
+    updatedAt: pastTime(),
+  };
+
+  const validDesk = {
+    deskId: 1,
+    name: 'Doctor Room 1',
+    urduName: 'ڈاکٹر روم 1',
+    category: 'Doctor',
+    defaultFee: 500,
+    updatedAt: pastTime(),
+  };
+
+  const validToken = {
+    tokenId: 1700000000001,
+    tokenNumber: 1,
+    patientName: 'Ahmed',
+    category: 'Doctor',
+    deskId: 1,
+    deskName: 'Doctor Room 1',
+    urduDeskName: 'ڈاکٹر روم 1',
+    status: 'WAITING',
+    feeAmount: 500,
+    paymentStatus: 'PENDING',
+    paymentMethod: 'NONE',
+    issuedAtMillis: Date.now() - 1000,
+    createdAt: pastTime(),
+    updatedAt: pastTime(),
+  };
+
+  // Owner creates settings, desk, token
+  await assertSucceeds(alice.doc('clinics/alice/meta/settings').set(validSettings));
+  await assertSucceeds(alice.doc('clinics/alice/desks/1').set(validDesk));
+  await assertSucceeds(alice.doc('clinics/alice/tokens/1700000000001').set(validToken));
+
+  // Owner marks token PAID via EASYPAISA
+  await assertSucceeds(alice.doc('clinics/alice/tokens/1700000000001').update({
+    paymentStatus: 'PAID',
+    paymentMethod: 'EASYPAISA',
+    feeAmount: 500,
+    updatedAt: pastTime(),
+  }));
+
+  // Owner can list own desks and tokens
+  await assertSucceeds(alice.collection('clinics/alice/desks').get());
+  await assertSucceeds(alice.collection('clinics/alice/tokens').get());
+
+  // Cross-user and unauth strictly denied
+  await assertFails(unauth.doc('clinics/alice/meta/settings').get());
+  await assertFails(unauth.collection('clinics/alice/tokens').get());
+  await assertFails(bob.doc('clinics/alice/meta/settings').get());
+  await assertFails(bob.doc('clinics/alice/meta/settings').set(validSettings));
+  await assertFails(bob.collection('clinics/alice/tokens').get());
+  await assertFails(bob.doc('clinics/alice/tokens/1700000000001').update({ paymentStatus: 'PAID', updatedAt: pastTime() }));
+  await assertFails(bob.doc('clinics/alice/desks/1').delete());
+
+  // Invalid billing values denied
+  await assertFails(alice.doc('clinics/alice/tokens/1700000000002').set({
+    ...validToken,
+    tokenId: 1700000000002,
+    feeAmount: -100,
+  }));
+  await assertFails(alice.doc('clinics/alice/tokens/1700000000003').set({
+    ...validToken,
+    tokenId: 1700000000003,
+    paymentMethod: 'BITCOIN',
+  }));
+  await assertFails(alice.doc('clinics/alice/tokens/1700000000004').set({
+    ...validToken,
+    tokenId: 1700000000004,
+    paymentStatus: 'UNPAID',
+  }));
+  await assertFails(alice.doc('clinics/alice/tokens/1700000000005').set({
+    ...validToken,
+    tokenId: 1700000000005,
+    createdAt: hoursFromNow(1),
+  }));
+  // Invalid voiceSpeed denied
+  await assertFails(alice.doc('clinics/alice/meta/settings').update({
+    voiceSpeed: 3.0,
+    updatedAt: pastTime(),
+  }));
+  // Delete settings denied, delete token allowed for counter reset
+  await assertFails(alice.doc('clinics/alice/meta/settings').delete());
+  await assertSucceeds(alice.doc('clinics/alice/tokens/1700000000001').delete());
+});
+
+

@@ -13,10 +13,13 @@ import com.example.data.model.ClinicSettings
 import com.example.data.model.ControllerTab
 import com.example.data.model.DeskRoom
 import com.example.data.model.DisplayMode
+import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentStatus
 import com.example.data.model.ServiceCategory
 import com.example.data.model.TokenItem
 import com.example.data.model.TokenStatus
 import com.example.data.model.VoiceLanguage
+import com.example.data.repository.FirestoreQueueRepository
 import com.example.data.repository.QueueRepository
 import com.example.data.repository.RoomQueueRepository
 import com.example.network.ClinicLanServer
@@ -60,8 +63,34 @@ data class ClinicQueueUiState(
     val lanServerStatus: LanServerStatus = LanServerStatus(),
     val remoteTvSnapshot: RemoteTvSnapshot? = null,
     val isTvFullscreen: Boolean = false,
-    val snackbarMessage: String? = null
+    val snackbarMessage: String? = null,
+    val isCloudSynced: Boolean = false
 ) {
+    val allTokens: List<TokenItem>
+        get() = buildList {
+            currentServing?.let { add(it) }
+            addAll(allWaitingTokens)
+            addAll(doneTokens)
+            addAll(noShowTokens)
+        }
+    val totalCollectedPkr: Int
+        get() = allTokens.filter { it.paymentStatus == PaymentStatus.PAID }.sumOf { it.feeAmount }
+    val totalPendingPkr: Int
+        get() = allTokens.filter { it.paymentStatus == PaymentStatus.PENDING }.sumOf { it.feeAmount }
+    val paidCount: Int
+        get() = allTokens.count { it.paymentStatus == PaymentStatus.PAID }
+    val pendingCount: Int
+        get() = allTokens.count { it.paymentStatus == PaymentStatus.PENDING }
+    val freeCount: Int
+        get() = allTokens.count { it.paymentStatus == PaymentStatus.FREE }
+    val cashTotalPkr: Int
+        get() = allTokens.filter { it.paymentStatus == PaymentStatus.PAID && it.paymentMethod == PaymentMethod.CASH }.sumOf { it.feeAmount }
+    val easypaisaTotalPkr: Int
+        get() = allTokens.filter { it.paymentStatus == PaymentStatus.PAID && it.paymentMethod == PaymentMethod.EASYPAISA }.sumOf { it.feeAmount }
+    val jazzcashTotalPkr: Int
+        get() = allTokens.filter { it.paymentStatus == PaymentStatus.PAID && it.paymentMethod == PaymentMethod.JAZZCASH }.sumOf { it.feeAmount }
+    val cardTotalPkr: Int
+        get() = allTokens.filter { it.paymentStatus == PaymentStatus.PAID && it.paymentMethod == PaymentMethod.CARD }.sumOf { it.feeAmount }
     val nextWaitingToken: TokenItem? get() = waitingTokens.firstOrNull()
     val effectiveTvClinicName: String
         get() = remoteTvSnapshot?.clinicName ?: settings.clinicName
@@ -229,7 +258,8 @@ class QueueViewModel(
             lanServerStatus = ctrl.serverStatus,
             remoteTvSnapshot = ctrl.remoteSnapshot,
             isTvFullscreen = ctrl.tvFullscreen,
-            snackbarMessage = ctrl.message
+            snackbarMessage = ctrl.message,
+            isCloudSynced = repository is FirestoreQueueRepository
         )
     }.stateIn(
         scope = viewModelScope,
@@ -403,11 +433,46 @@ class QueueViewModel(
         }
     }
 
-    fun issueNewToken(category: ServiceCategory, desk: DeskRoom, patientName: String = "") {
+    fun issueNewToken(
+        category: ServiceCategory,
+        desk: DeskRoom,
+        patientName: String = "",
+        feeAmount: Int = 0,
+        paymentStatus: PaymentStatus = PaymentStatus.PAID,
+        paymentMethod: PaymentMethod = PaymentMethod.CASH
+    ) {
         viewModelScope.launch {
-            val created = repository.issueNewToken(category, desk, patientName)
+            val created = repository.issueNewToken(
+                category = category,
+                desk = desk,
+                patientName = patientName,
+                feeAmount = feeAmount,
+                paymentStatus = paymentStatus,
+                paymentMethod = paymentMethod
+            )
             latestIssuedTokenId.value = created.id
-            snackbarMessage.value = "Issued Token #${created.tokenNumber} for ${desk.name}"
+            val payNote = when (created.paymentStatus) {
+                PaymentStatus.FREE -> "Free"
+                PaymentStatus.PENDING -> "Pending Rs ${created.feeAmount}"
+                PaymentStatus.PAID -> "Paid Rs ${created.feeAmount} (${created.paymentMethod.label})"
+            }
+            snackbarMessage.value = "Token #${created.tokenNumber} issued · $payNote"
+        }
+    }
+
+    fun updateTokenPayment(
+        tokenId: Long,
+        feeAmount: Int,
+        paymentStatus: PaymentStatus,
+        paymentMethod: PaymentMethod
+    ) {
+        viewModelScope.launch {
+            repository.updateTokenPayment(tokenId, feeAmount, paymentStatus, paymentMethod)
+            snackbarMessage.value = when (paymentStatus) {
+                PaymentStatus.PAID -> "Payment marked Paid (Rs $feeAmount · ${paymentMethod.label})"
+                PaymentStatus.PENDING -> "Payment marked Pending (Rs $feeAmount)"
+                PaymentStatus.FREE -> "Marked Free / Complimentary"
+            }
         }
     }
 
@@ -460,6 +525,13 @@ class QueueViewModel(
         viewModelScope.launch {
             repository.updateClinicName(name)
             snackbarMessage.value = "Clinic name updated"
+        }
+    }
+
+    fun updateDefaultFees(doctorFee: Int, labFee: Int, pharmacyFee: Int) {
+        viewModelScope.launch {
+            repository.updateDefaultFees(doctorFee, labFee, pharmacyFee)
+            snackbarMessage.value = "Default consultation fees saved & synced"
         }
     }
 
@@ -571,12 +643,19 @@ class QueueViewModelFactory(
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
-        val db = AppDatabase.getInstance(application, userScopeKey)
-        val repository = RoomQueueRepository(
-            tokenDao = db.tokenDao(),
-            deskDao = db.deskDao(),
-            configDao = db.clinicConfigDao()
-        )
+        val repository: QueueRepository = if (userScopeKey.isNotBlank() && userScopeKey != "default") {
+            FirestoreQueueRepository(
+                context = application,
+                ownerUid = userScopeKey
+            )
+        } else {
+            val db = AppDatabase.getInstance(application, userScopeKey)
+            RoomQueueRepository(
+                tokenDao = db.tokenDao(),
+                deskDao = db.deskDao(),
+                configDao = db.clinicConfigDao()
+            )
+        }
         val engine = AnnouncementEngine(application)
         val lanServer = ClinicLanServer(application)
         val lanClient = LanSyncClient()

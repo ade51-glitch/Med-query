@@ -9,16 +9,19 @@ import com.example.data.local.TokenEntity
 import com.example.data.model.CallAnnouncementEvent
 import com.example.data.model.ClinicSettings
 import com.example.data.model.DeskRoom
+import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentStatus
 import com.example.data.model.ServiceCategory
 import com.example.data.model.TokenItem
 import com.example.data.model.TokenStatus
 import com.example.data.model.VoiceLanguage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -28,19 +31,42 @@ class RoomQueueRepository(
     private val configDao: ClinicConfigDao
 ) : QueueRepository {
 
+    private data class BillingMeta(
+        val feeAmount: Int = 0,
+        val paymentStatus: PaymentStatus = PaymentStatus.PAID,
+        val paymentMethod: PaymentMethod = PaymentMethod.CASH
+    )
+
     private val mutex = Mutex()
+    private val billingOverlay = MutableStateFlow<Map<Long, BillingMeta>>(emptyMap())
+    private val defaultFees = MutableStateFlow(Triple(500, 300, 0))
 
     private val _announcements = MutableSharedFlow<CallAnnouncementEvent>(extraBufferCapacity = 16)
     override val announcements: SharedFlow<CallAnnouncementEvent> = _announcements.asSharedFlow()
 
     override val tokensFlow: Flow<List<TokenItem>> =
-        tokenDao.observeAllTokens().map { list -> list.map { it.toModel() } }
+        combine(tokenDao.observeAllTokens(), billingOverlay) { list, billing ->
+            list.map { entity ->
+                val meta = billing[entity.id]
+                entity.toModel().copy(
+                    feeAmount = meta?.feeAmount ?: 0,
+                    paymentStatus = meta?.paymentStatus ?: PaymentStatus.PAID,
+                    paymentMethod = meta?.paymentMethod ?: PaymentMethod.CASH
+                )
+            }
+        }
 
     override val desksFlow: Flow<List<DeskRoom>> =
-        deskDao.observeAllDesks().map { list -> list.map { it.toModel() } }
+        combine(deskDao.observeAllDesks(), defaultFees) { list, _ -> list.map { it.toModel() } }
 
     override val settingsFlow: Flow<ClinicSettings> =
-        configDao.observeConfig().map { it?.toModel() ?: ClinicSettings() }
+        combine(configDao.observeConfig(), defaultFees) { cfg, fees ->
+            (cfg?.toModel() ?: ClinicSettings()).copy(
+                defaultDoctorFee = fees.first,
+                defaultLabFee = fees.second,
+                defaultPharmacyFee = fees.third
+            )
+        }
 
     override suspend fun ensureSeeded(initialClinicName: String) {
         mutex.withLock {
@@ -295,11 +321,19 @@ class RoomQueueRepository(
     override suspend fun issueNewToken(
         category: ServiceCategory,
         desk: DeskRoom,
-        patientName: String
+        patientName: String,
+        feeAmount: Int,
+        paymentStatus: PaymentStatus,
+        paymentMethod: PaymentMethod
     ): TokenItem = mutex.withLock {
         val now = System.currentTimeMillis()
         val config = currentConfig()
         val number = config.nextTokenNumber
+        val safeFee = if (paymentStatus == PaymentStatus.FREE) 0 else feeAmount.coerceIn(0, 1_000_000)
+        val safeMethod = when (paymentStatus) {
+            PaymentStatus.FREE, PaymentStatus.PENDING -> PaymentMethod.NONE
+            PaymentStatus.PAID -> if (paymentMethod == PaymentMethod.NONE) PaymentMethod.CASH else paymentMethod
+        }
 
         val entity = TokenEntity(
             tokenNumber = number,
@@ -312,8 +346,29 @@ class RoomQueueRepository(
             issuedAtMillis = now
         )
         val id = tokenDao.insertToken(entity)
+        billingOverlay.value = billingOverlay.value + (id to BillingMeta(safeFee, paymentStatus, safeMethod))
         configDao.saveConfig(config.copy(nextTokenNumber = number + 1))
-        entity.copy(id = id).toModel()
+        entity.copy(id = id).toModel().copy(
+            feeAmount = safeFee,
+            paymentStatus = paymentStatus,
+            paymentMethod = safeMethod
+        )
+    }
+
+    override suspend fun updateTokenPayment(
+        tokenId: Long,
+        feeAmount: Int,
+        paymentStatus: PaymentStatus,
+        paymentMethod: PaymentMethod
+    ) {
+        mutex.withLock {
+            val safeFee = if (paymentStatus == PaymentStatus.FREE) 0 else feeAmount.coerceIn(0, 1_000_000)
+            val safeMethod = when (paymentStatus) {
+                PaymentStatus.FREE, PaymentStatus.PENDING -> PaymentMethod.NONE
+                PaymentStatus.PAID -> if (paymentMethod == PaymentMethod.NONE) PaymentMethod.CASH else paymentMethod
+            }
+            billingOverlay.value = billingOverlay.value + (tokenId to BillingMeta(safeFee, paymentStatus, safeMethod))
+        }
     }
 
     override suspend fun resetDailyCounter(clearExistingTokens: Boolean) {
@@ -321,6 +376,7 @@ class RoomQueueRepository(
             val config = currentConfig()
             if (clearExistingTokens) {
                 tokenDao.clearAllTokens()
+                billingOverlay.value = emptyMap()
             }
             configDao.saveConfig(config.copy(nextTokenNumber = 1))
         }
@@ -333,7 +389,12 @@ class RoomQueueRepository(
         }
     }
 
-    override suspend fun addDesk(name: String, urduName: String, category: ServiceCategory) {
+    override suspend fun addDesk(
+        name: String,
+        urduName: String,
+        category: ServiceCategory,
+        defaultFee: Int?
+    ) {
         mutex.withLock {
             val trimmed = name.trim()
             if (trimmed.isNotEmpty()) {
@@ -385,6 +446,16 @@ class RoomQueueRepository(
                 val config = currentConfig()
                 configDao.saveConfig(config.copy(clinicName = trimmed))
             }
+        }
+    }
+
+    override suspend fun updateDefaultFees(doctorFee: Int, labFee: Int, pharmacyFee: Int) {
+        mutex.withLock {
+            defaultFees.value = Triple(
+                doctorFee.coerceIn(0, 1_000_000),
+                labFee.coerceIn(0, 1_000_000),
+                pharmacyFee.coerceIn(0, 1_000_000)
+            )
         }
     }
 

@@ -258,6 +258,141 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // ─── /clinics/{ownerUid} (Cloud Sync + Payments/Billing) ──────────────────
+    function isClinicOwner(ownerUid) {
+      return isSignedIn() && request.auth.uid == ownerUid;
+    }
+
+    function isNumericId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 20 && id.matches('^[0-9]+$');
+    }
+
+    function isValidCategory(cat) {
+      return cat in ['DOCTOR', 'LAB', 'PHARMACY', 'Doctor', 'Lab', 'Pharmacy'];
+    }
+
+    function isValidTokenStatus(status) {
+      return status in ['WAITING', 'SERVING', 'DONE', 'NO_SHOW'];
+    }
+
+    function isValidPaymentStatus(status) {
+      return status in ['PAID', 'PENDING', 'FREE'];
+    }
+
+    function isValidPaymentMethod(method) {
+      return method in ['CASH', 'EASYPAISA', 'JAZZCASH', 'CARD', 'NONE'];
+    }
+
+    function isValidVoiceLanguage(lang) {
+      return lang in ['URDU', 'ENGLISH', 'BILINGUAL'];
+    }
+
+    function isValidOptionalIntRange(data, field, minVal, maxVal) {
+      return !(field in data) || data[field] == null || (data[field] is int && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidClinicSettings(data) {
+      return data.keys().hasAll([
+          'clinicName', 'activeDeskId', 'nextTokenNumber',
+          'voiceLanguage', 'voiceSpeed', 'chimeEnabled',
+          'speakOnMobileController', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'clinicName', 'activeDeskId', 'nextTokenNumber',
+          'defaultDoctorFee', 'defaultLabFee', 'defaultPharmacyFee',
+          'voiceLanguage', 'voiceSpeed', 'chimeEnabled',
+          'speakOnMobileController', 'updatedAt'
+        ])
+        && data.clinicName is string && data.clinicName.size() >= 1 && data.clinicName.size() <= 80
+        && data.activeDeskId is int && data.activeDeskId >= 1
+        && data.nextTokenNumber is int && data.nextTokenNumber >= 1 && data.nextTokenNumber <= 999999
+        && isValidOptionalIntRange(data, 'defaultDoctorFee', 0, 1000000)
+        && isValidOptionalIntRange(data, 'defaultLabFee', 0, 1000000)
+        && isValidOptionalIntRange(data, 'defaultPharmacyFee', 0, 1000000)
+        && isValidVoiceLanguage(data.voiceLanguage)
+        && data.voiceSpeed is number && data.voiceSpeed >= 0.6 && data.voiceSpeed <= 1.4
+        && data.chimeEnabled is bool
+        && data.speakOnMobileController is bool
+        && isValidPastOrNow(data.updatedAt);
+    }
+
+    function isValidClinicDesk(data) {
+      return data.keys().hasAll(['deskId', 'name', 'urduName', 'category', 'updatedAt'])
+        && data.keys().hasOnly(['deskId', 'name', 'urduName', 'category', 'defaultFee', 'updatedAt'])
+        && data.deskId is int && data.deskId >= 1
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.urduName is string && data.urduName.size() <= 80
+        && isValidCategory(data.category)
+        && isValidOptionalIntRange(data, 'defaultFee', 0, 1000000)
+        && isValidPastOrNow(data.updatedAt);
+    }
+
+    function isValidClinicToken(data) {
+      return data.keys().hasAll([
+          'tokenId', 'tokenNumber', 'patientName', 'category',
+          'deskId', 'deskName', 'urduDeskName', 'status',
+          'feeAmount', 'paymentStatus', 'paymentMethod',
+          'issuedAtMillis', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'tokenId', 'tokenNumber', 'patientName', 'category',
+          'deskId', 'deskName', 'urduDeskName', 'status',
+          'feeAmount', 'paymentStatus', 'paymentMethod',
+          'issuedAtMillis', 'calledAtMillis', 'completedAtMillis',
+          'createdAt', 'updatedAt'
+        ])
+        && data.tokenId is int && data.tokenId >= 1
+        && data.tokenNumber is int && data.tokenNumber >= 1 && data.tokenNumber <= 999999
+        && data.patientName is string && data.patientName.size() <= 100
+        && isValidCategory(data.category)
+        && data.deskId is int && data.deskId >= 1
+        && data.deskName is string && data.deskName.size() >= 1 && data.deskName.size() <= 80
+        && data.urduDeskName is string && data.urduDeskName.size() <= 80
+        && isValidTokenStatus(data.status)
+        && data.feeAmount is int && data.feeAmount >= 0 && data.feeAmount <= 1000000
+        && isValidPaymentStatus(data.paymentStatus)
+        && isValidPaymentMethod(data.paymentMethod)
+        && data.issuedAtMillis is int && data.issuedAtMillis >= 0
+        && isValidOptionalIntRange(data, 'calledAtMillis', 0, 9999999999999)
+        && isValidOptionalIntRange(data, 'completedAtMillis', 0, 9999999999999)
+        && isValidPastOrNow(data.createdAt)
+        && isValidPastOrNow(data.updatedAt);
+    }
+
+    match /clinics/{ownerUid}/meta/{docId} {
+      allow get: if isClinicOwner(ownerUid) && docId == 'settings';
+      allow list: if isClinicOwner(ownerUid);
+      allow create, update: if isClinicOwner(ownerUid)
+        && docId == 'settings'
+        && isValidClinicSettings(request.resource.data);
+      allow delete: if false;
+    }
+
+    match /clinics/{ownerUid}/desks/{deskId} {
+      allow read: if isClinicOwner(ownerUid);
+      allow create: if isClinicOwner(ownerUid)
+        && isNumericId(deskId)
+        && isValidClinicDesk(request.resource.data);
+      allow update: if isClinicOwner(ownerUid)
+        && isNumericId(deskId)
+        && isValidClinicDesk(request.resource.data)
+        && request.resource.data.deskId == resource.data.deskId;
+      allow delete: if isClinicOwner(ownerUid);
+    }
+
+    match /clinics/{ownerUid}/tokens/{tokenId} {
+      allow read: if isClinicOwner(ownerUid);
+      allow create: if isClinicOwner(ownerUid)
+        && isNumericId(tokenId)
+        && isValidClinicToken(request.resource.data);
+      allow update: if isClinicOwner(ownerUid)
+        && isNumericId(tokenId)
+        && isValidClinicToken(request.resource.data)
+        && request.resource.data.tokenId == resource.data.tokenId
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isClinicOwner(ownerUid);
+    }
+
     // ─── Default Deny Catch-All ────────────────────────────────────────────────
     match /{document=**} {
       allow read, write: if false;

@@ -37,7 +37,17 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.LaptopMac
+import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -102,6 +112,7 @@ import kotlin.math.roundToInt
 fun MoreTabScreen(
     state: ClinicQueueUiState,
     onUpdateClinicName: (String) -> Unit,
+    onUpdateDefaultFees: (Int, Int, Int) -> Unit = { _, _, _ -> },
     onSetActiveDesk: (Long) -> Unit,
     onAddDesk: (String, String, ServiceCategory) -> Unit,
     onUpdateDesk: (DeskRoom) -> Unit,
@@ -123,6 +134,15 @@ fun MoreTabScreen(
     val context = LocalContext.current
     var clinicNameDraft by remember(state.settings.clinicName) {
         mutableStateOf(state.settings.clinicName)
+    }
+    var doctorFeeDraft by remember(state.settings.defaultDoctorFee) {
+        mutableStateOf(state.settings.defaultDoctorFee.toString())
+    }
+    var labFeeDraft by remember(state.settings.defaultLabFee) {
+        mutableStateOf(state.settings.defaultLabFee.toString())
+    }
+    var pharmacyFeeDraft by remember(state.settings.defaultPharmacyFee) {
+        mutableStateOf(state.settings.defaultPharmacyFee.toString())
     }
     var editingDesk by remember { mutableStateOf<DeskRoom?>(null) }
     var showAddDeskDialog by remember { mutableStateOf(false) }
@@ -452,6 +472,178 @@ fun MoreTabScreen(
                             Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Save Clinic Name")
+                        }
+                    }
+                }
+            }
+
+            // 2b. Cloud Sync & Laptop Web Dashboard Card
+            item {
+                val dashboardUrl = "https://ade51-glitch.github.io/Med-query/"
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = ClinicalSurface,
+                    border = BorderStroke(1.dp, ClinicalBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.LaptopMac,
+                                    contentDescription = null,
+                                    tint = RoyalBlue
+                                )
+                                Text(
+                                    text = "Laptop Web Dashboard",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = InkDark
+                                )
+                            }
+                            if (state.isCloudSynced) {
+                                Surface(shape = RoundedCornerShape(50), color = EmeraldSoft) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CloudDone,
+                                            contentDescription = null,
+                                            tint = EmeraldDark,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Cloud Live",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = EmeraldDark
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Operate tokens, call patients, record payments, and print receipts from any laptop — even when this phone is off. Sign in with the same Google account.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SlateMuted
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = RoyalBlueSoft,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = dashboardUrl,
+                                fontFamily = JetBrainsMono,
+                                fontWeight = FontWeight.Bold,
+                                color = RoyalBlue,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("Dashboard URL", dashboardUrl))
+                                Toast.makeText(context, "Dashboard URL copied", Toast.LENGTH_SHORT).show()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("copy_dashboard_url_button")
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy Laptop Dashboard Link")
+                        }
+                    }
+                }
+            }
+
+            // 2c. Default Fees (PKR) Card
+            item {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = ClinicalSurface,
+                    border = BorderStroke(1.dp, ClinicalBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Payments,
+                                contentDescription = null,
+                                tint = RoyalBlue
+                            )
+                            Text(
+                                text = "Default Token Fees (PKR)",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = InkDark
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = doctorFeeDraft,
+                                onValueChange = { doctorFeeDraft = it.filter { ch -> ch.isDigit() }.take(7) },
+                                label = { Text("Doctor") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = labFeeDraft,
+                                onValueChange = { labFeeDraft = it.filter { ch -> ch.isDigit() }.take(7) },
+                                label = { Text("Lab") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = pharmacyFeeDraft,
+                                onValueChange = { pharmacyFeeDraft = it.filter { ch -> ch.isDigit() }.take(7) },
+                                label = { Text("Pharmacy") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                onUpdateDefaultFees(
+                                    doctorFeeDraft.toIntOrNull() ?: 0,
+                                    labFeeDraft.toIntOrNull() ?: 0,
+                                    pharmacyFeeDraft.toIntOrNull() ?: 0
+                                )
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue),
+                            modifier = Modifier
+                                .align(Alignment.End)
+                                .testTag("save_default_fees_button")
+                        ) {
+                            Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Save Fees")
                         }
                     }
                 }

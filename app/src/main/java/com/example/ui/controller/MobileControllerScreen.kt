@@ -33,6 +33,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ControllerTab
 import com.example.data.model.DeskRoom
+import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentStatus
 import com.example.data.model.ServiceCategory
 import com.example.data.model.VoiceLanguage
 import com.example.ui.components.DeskPickerBottomSheet
@@ -57,13 +59,15 @@ fun MobileControllerScreen(
     onCallTokenById: (Long) -> Unit,
     onRecallToken: (Long) -> Unit,
     onMarkTokenNoShow: (Long) -> Unit,
-    onIssueToken: (ServiceCategory, DeskRoom, String) -> Unit,
+    onIssueToken: (ServiceCategory, DeskRoom, String, Int, PaymentStatus, PaymentMethod) -> Unit,
+    onUpdateTokenPayment: (Long, Int, PaymentStatus, PaymentMethod) -> Unit,
     onResetCounter: (Boolean) -> Unit,
     onSetActiveDesk: (Long) -> Unit,
     onAddDesk: (String, String, ServiceCategory) -> Unit,
     onUpdateDesk: (DeskRoom) -> Unit,
     onDeleteDesk: (Long) -> Unit,
     onUpdateClinicName: (String) -> Unit,
+    onUpdateDefaultFees: (Int, Int, Int) -> Unit,
     onUpdateVoiceLanguage: (VoiceLanguage) -> Unit,
     onUpdateVoiceSpeed: (Float) -> Unit,
     onUpdateChimeEnabled: (Boolean) -> Unit,
@@ -172,12 +176,14 @@ fun MobileControllerScreen(
                         state = state,
                         onCallToken = onCallTokenById,
                         onMarkTokenNoShow = onMarkTokenNoShow,
-                        onRecallToken = onRecallToken
+                        onRecallToken = onRecallToken,
+                        onUpdateTokenPayment = onUpdateTokenPayment
                     )
 
                     ControllerTab.MORE -> MoreTabScreen(
                         state = state,
                         onUpdateClinicName = onUpdateClinicName,
+                        onUpdateDefaultFees = onUpdateDefaultFees,
                         onSetActiveDesk = onSetActiveDesk,
                         onAddDesk = onAddDesk,
                         onUpdateDesk = onUpdateDesk,

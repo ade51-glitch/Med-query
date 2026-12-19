@@ -61,17 +61,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.ui.text.input.KeyboardType
 import com.example.data.model.DeskRoom
+import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentStatus
 import com.example.data.model.ServiceCategory
 import com.example.data.model.TokenItem
 import com.example.data.model.TokenStatus
 import com.example.ui.components.CategoryBadge
+import com.example.ui.theme.AmberDark
+import com.example.ui.theme.AmberSoft
 import com.example.ui.theme.ClinicalBorder
 import com.example.ui.theme.ClinicalCanvas
 import com.example.ui.theme.ClinicalSurface
 import com.example.ui.theme.ClinicalSurfaceAlt
 import com.example.ui.theme.CrimsonNoShow
 import com.example.ui.theme.DeepIndigo
+import com.example.ui.theme.EmeraldDark
+import com.example.ui.theme.EmeraldSoft
 import com.example.ui.theme.InkDark
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.RoyalBlue
@@ -84,7 +93,7 @@ import com.example.ui.viewmodel.ClinicQueueUiState
 @Composable
 fun TokensTabScreen(
     state: ClinicQueueUiState,
-    onIssueToken: (ServiceCategory, DeskRoom, String) -> Unit,
+    onIssueToken: (ServiceCategory, DeskRoom, String, Int, PaymentStatus, PaymentMethod) -> Unit,
     onCallToken: (Long) -> Unit,
     onResetCounter: (Boolean) -> Unit,
     modifier: Modifier = Modifier
@@ -100,6 +109,14 @@ fun TokensTabScreen(
     var showResetDialog by remember { mutableStateOf(false) }
 
     val selectedDesk = state.desks.firstOrNull { it.id == selectedDeskId } ?: state.activeDesk
+    val defaultFeeForSelection = remember(selectedCategory, selectedDesk, state.settings) {
+        state.settings.defaultFeeFor(selectedCategory, selectedDesk)
+    }
+    var feeInput by remember(defaultFeeForSelection) {
+        mutableStateOf(defaultFeeForSelection.toString())
+    }
+    var paymentStatus by remember { mutableStateOf(PaymentStatus.PAID) }
+    var paymentMethod by remember { mutableStateOf(PaymentMethod.CASH) }
 
     Column(
         modifier = modifier
@@ -217,10 +234,122 @@ fun TokensTabScreen(
                             }
                         }
 
+                        // Fee & Payment Billing Controls
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = ClinicalSurfaceAlt,
+                            border = BorderStroke(1.dp, ClinicalBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Payments,
+                                        contentDescription = null,
+                                        tint = RoyalBlue,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Fee & Payment (PKR)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = InkDark
+                                    )
+                                }
+
+                                OutlinedTextField(
+                                    value = if (paymentStatus == PaymentStatus.FREE) "0" else feeInput,
+                                    onValueChange = { raw ->
+                                        val digits = raw.filter { it.isDigit() }.take(7)
+                                        feeInput = digits
+                                    },
+                                    enabled = paymentStatus != PaymentStatus.FREE,
+                                    label = { Text("Fee Amount (Rs)") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("token_fee_input")
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    PaymentStatus.entries.forEach { st ->
+                                        FilterChip(
+                                            selected = paymentStatus == st,
+                                            onClick = { paymentStatus = st },
+                                            label = { Text(st.label, maxLines = 1) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = when (st) {
+                                                    PaymentStatus.PAID -> EmeraldSoft
+                                                    PaymentStatus.PENDING -> AmberSoft
+                                                    PaymentStatus.FREE -> RoyalBlueSoft
+                                                },
+                                                selectedLabelColor = when (st) {
+                                                    PaymentStatus.PAID -> EmeraldDark
+                                                    PaymentStatus.PENDING -> AmberDark
+                                                    PaymentStatus.FREE -> RoyalBlue
+                                                }
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("pay_status_${st.name.lowercase()}")
+                                        )
+                                    }
+                                }
+
+                                if (paymentStatus == PaymentStatus.PAID) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        listOf(
+                                            listOf(PaymentMethod.CASH, PaymentMethod.EASYPAISA),
+                                            listOf(PaymentMethod.JAZZCASH, PaymentMethod.CARD)
+                                        ).forEach { pair ->
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                pair.forEach { method ->
+                                                    FilterChip(
+                                                        selected = paymentMethod == method,
+                                                        onClick = { paymentMethod = method },
+                                                        label = { Text(method.label, maxLines = 1) },
+                                                        colors = FilterChipDefaults.filterChipColors(
+                                                            selectedContainerColor = RoyalBlueSoft,
+                                                            selectedLabelColor = RoyalBlue
+                                                        ),
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .testTag("pay_method_${method.name.lowercase()}")
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        val resolvedFee = if (paymentStatus == PaymentStatus.FREE) 0 else feeInput.toIntOrNull() ?: 0
                         Button(
                             onClick = {
-                                onIssueToken(selectedCategory, selectedDesk, patientNameInput)
+                                onIssueToken(
+                                    selectedCategory,
+                                    selectedDesk,
+                                    patientNameInput,
+                                    resolvedFee,
+                                    paymentStatus,
+                                    if (paymentStatus == PaymentStatus.PAID) paymentMethod else PaymentMethod.NONE
+                                )
                                 patientNameInput = ""
+                                paymentStatus = PaymentStatus.PAID
                             },
                             shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue),
@@ -232,7 +361,11 @@ fun TokensTabScreen(
                             Icon(Icons.Rounded.Add, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Issue New Token · #${state.settings.nextTokenNumber}",
+                                text = when (paymentStatus) {
+                                    PaymentStatus.FREE -> "Issue Token #${state.settings.nextTokenNumber} · Free"
+                                    PaymentStatus.PENDING -> "Issue #${state.settings.nextTokenNumber} · Pending Rs $resolvedFee"
+                                    PaymentStatus.PAID -> "Issue #${state.settings.nextTokenNumber} · Paid Rs $resolvedFee"
+                                },
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -260,6 +393,11 @@ fun TokensTabScreen(
                         printThermalSlip(context, state.settings.clinicName, token, peopleAhead)
                     },
                     onShareSlip = { token ->
+                        val paymentLine = when (token.paymentStatus) {
+                            PaymentStatus.FREE -> "Fee: FREE"
+                            PaymentStatus.PENDING -> "Fee: Rs ${token.feeAmount} (PENDING)"
+                            PaymentStatus.PAID -> "Fee: Rs ${token.feeAmount} (PAID · ${token.paymentMethod.label})"
+                        }
                         val shareText = buildString {
                             appendLine("=== ${state.settings.clinicName} ===")
                             appendLine("TOKEN #${token.tokenNumber}")
@@ -268,6 +406,7 @@ fun TokensTabScreen(
                             }
                             appendLine("Room: ${token.deskName}")
                             appendLine("Service: ${token.category.displayName}")
+                            appendLine(paymentLine)
                             appendLine("Issued: ${TimeFormatters.formatSlipDateTime(token.issuedAtMillis)}")
                             appendLine("Patients ahead: $peopleAhead")
                         }
@@ -369,24 +508,41 @@ fun TokensTabScreen(
     }
 }
 
+private fun escapeHtml(text: String): String = text
+    .replace("&", "&amp;")
+    .replace("<", "&lt;")
+    .replace(">", "&gt;")
+    .replace("\"", "&quot;")
+    .replace("'", "&#39;")
+
 private fun printThermalSlip(
     context: Context,
     clinicName: String,
     token: TokenItem,
     peopleAhead: Int
 ) {
+    val safeClinic = escapeHtml(clinicName)
+    val safePatient = escapeHtml(token.patientName)
+    val safeDesk = escapeHtml(token.deskName)
+    val safeCategory = escapeHtml(token.category.displayName)
+    val paymentLabel = when (token.paymentStatus) {
+        PaymentStatus.FREE -> "FREE"
+        PaymentStatus.PENDING -> "Rs ${token.feeAmount} · PENDING"
+        PaymentStatus.PAID -> "Rs ${token.feeAmount} · PAID (${escapeHtml(token.paymentMethod.label)})"
+    }
     val html = """
         <html>
         <body style="font-family:sans-serif;text-align:center;padding:18px;max-width:280px;margin:auto;border:1px dashed #333;">
-            <div style="font-size:13px;font-weight:700;letter-spacing:1px;text-transform:uppercase;">$clinicName</div>
+            <div style="font-size:13px;font-weight:700;letter-spacing:1px;text-transform:uppercase;">$safeClinic</div>
             <hr style="border:none;border-top:1px dashed #999;margin:10px 0;"/>
             <div style="font-size:12px;color:#555;">TOKEN NUMBER</div>
             <div style="font-size:52px;font-weight:900;margin:6px 0;">#${token.tokenNumber}</div>
-            ${if (token.patientName.isNotBlank()) "<div style='font-size:14px;font-weight:600;'>${token.patientName}</div>" else ""}
-            <div style="font-size:15px;font-weight:700;margin-top:6px;">${token.deskName}</div>
-            <div style="font-size:12px;color:#444;">${token.category.displayName}</div>
+            ${if (safePatient.isNotBlank()) "<div style='font-size:14px;font-weight:600;'>$safePatient</div>" else ""}
+            <div style="font-size:15px;font-weight:700;margin-top:6px;">$safeDesk</div>
+            <div style="font-size:12px;color:#444;">$safeCategory</div>
+            <div style="font-size:12px;font-weight:700;margin-top:8px;padding:4px 8px;border:1px solid #333;display:inline-block;">$paymentLabel</div>
             <hr style="border:none;border-top:1px dashed #999;margin:12px 0;"/>
-            <div style="font-size:11px;color:#555;">${TimeFormatters.formatSlipDateTime(token.issuedAtMillis)}</div>
+            <div style="font-size:11px;color:#555;">${escapeHtml(TimeFormatters.formatSlipDateTime(token.issuedAtMillis))}</div>
             <div style="font-size:12px;font-weight:700;margin-top:4px;">Patients ahead: $peopleAhead</div>
         </body>
         </html>
@@ -538,6 +694,25 @@ private fun TokenSlipPreviewCard(
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Bold,
                             color = RoyalBlue
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Fee / Payment", style = MaterialTheme.typography.bodyMedium, color = SlateMuted)
+                        val (payText, payColor) = when (token.paymentStatus) {
+                            PaymentStatus.FREE -> "FREE" to RoyalBlue
+                            PaymentStatus.PENDING -> "Rs ${token.feeAmount} · Pending" to AmberDark
+                            PaymentStatus.PAID -> "Rs ${token.feeAmount} · Paid (${token.paymentMethod.label})" to EmeraldDark
+                        }
+                        Text(
+                            text = payText,
+                            fontFamily = JetBrainsMono,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = payColor
                         )
                     }
 

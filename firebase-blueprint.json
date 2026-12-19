@@ -207,6 +207,87 @@
         "updatedByUid",
         "updatedAt"
       ]
+    },
+    "ClinicSettings": {
+      "title": "ClinicSettings",
+      "description": "Cloud-synced clinic queue settings, counter, voice preferences, and default consultation fees.",
+      "type": "object",
+      "properties": {
+        "clinicName": { "type": "string", "description": "Display name of the clinic." },
+        "activeDeskId": { "type": "integer", "description": "Currently active room/desk ID." },
+        "nextTokenNumber": { "type": "integer", "description": "Next sequential token number (transactionally incremented)." },
+        "defaultDoctorFee": { "type": "integer", "description": "Default doctor consultation fee in PKR." },
+        "defaultLabFee": { "type": "integer", "description": "Default lab fee in PKR." },
+        "defaultPharmacyFee": { "type": "integer", "description": "Default pharmacy fee in PKR." },
+        "voiceLanguage": { "type": "string", "enum": ["URDU", "ENGLISH", "BILINGUAL"] },
+        "voiceSpeed": { "type": "number", "description": "TTS playback speed between 0.6 and 1.4." },
+        "chimeEnabled": { "type": "boolean" },
+        "speakOnMobileController": { "type": "boolean" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": [
+        "clinicName",
+        "activeDeskId",
+        "nextTokenNumber",
+        "voiceLanguage",
+        "voiceSpeed",
+        "chimeEnabled",
+        "speakOnMobileController",
+        "updatedAt"
+      ]
+    },
+    "ClinicDesk": {
+      "title": "ClinicDesk",
+      "description": "Cloud-synced clinic room, doctor cabin, lab, or pharmacy counter.",
+      "type": "object",
+      "properties": {
+        "deskId": { "type": "integer" },
+        "name": { "type": "string" },
+        "urduName": { "type": "string" },
+        "category": { "type": "string", "enum": ["DOCTOR", "LAB", "PHARMACY", "Doctor", "Lab", "Pharmacy"] },
+        "defaultFee": { "type": "integer", "description": "Optional per-room fee override in PKR." },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["deskId", "name", "urduName", "category", "updatedAt"]
+    },
+    "ClinicToken": {
+      "title": "ClinicToken",
+      "description": "Cloud-synced patient queue token with integrated fee billing and payment status.",
+      "type": "object",
+      "properties": {
+        "tokenId": { "type": "integer" },
+        "tokenNumber": { "type": "integer" },
+        "patientName": { "type": "string" },
+        "category": { "type": "string", "enum": ["DOCTOR", "LAB", "PHARMACY", "Doctor", "Lab", "Pharmacy"] },
+        "deskId": { "type": "integer" },
+        "deskName": { "type": "string" },
+        "urduDeskName": { "type": "string" },
+        "status": { "type": "string", "enum": ["WAITING", "SERVING", "DONE", "NO_SHOW"] },
+        "feeAmount": { "type": "integer", "description": "Token fee in PKR." },
+        "paymentStatus": { "type": "string", "enum": ["PAID", "PENDING", "FREE"] },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "EASYPAISA", "JAZZCASH", "CARD", "NONE"] },
+        "issuedAtMillis": { "type": "integer" },
+        "calledAtMillis": { "type": "integer" },
+        "completedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": [
+        "tokenId",
+        "tokenNumber",
+        "patientName",
+        "category",
+        "deskId",
+        "deskName",
+        "urduDeskName",
+        "status",
+        "feeAmount",
+        "paymentStatus",
+        "paymentMethod",
+        "issuedAtMillis",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "auth": {
@@ -232,6 +313,18 @@
     "/app_config/{docId}": {
       "schema": { "$ref": "#/entities/AppUpdateConfig" },
       "description": "Global app update notification configuration (docId = latest)."
+    },
+    "/clinics/{ownerUid}/meta/{docId}": {
+      "schema": { "$ref": "#/entities/ClinicSettings" },
+      "description": "Owner-scoped cloud clinic settings (docId = settings)."
+    },
+    "/clinics/{ownerUid}/desks/{deskId}": {
+      "schema": { "$ref": "#/entities/ClinicDesk" },
+      "description": "Owner-scoped cloud rooms and counters."
+    },
+    "/clinics/{ownerUid}/tokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/ClinicToken" },
+      "description": "Owner-scoped live queue tokens and payment records synced across phone and laptop dashboard."
     }
   }
 }

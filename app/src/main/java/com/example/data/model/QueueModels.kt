@@ -38,6 +38,32 @@ enum class ControllerTab(val label: String) {
     MORE("More")
 }
 
+enum class PaymentStatus(val label: String) {
+    PAID("Paid"),
+    PENDING("Pending"),
+    FREE("Free");
+
+    companion object {
+        fun fromString(value: String): PaymentStatus =
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) || it.label.equals(value, ignoreCase = true) }
+                ?: PAID
+    }
+}
+
+enum class PaymentMethod(val label: String) {
+    CASH("Cash"),
+    EASYPAISA("Easypaisa"),
+    JAZZCASH("JazzCash"),
+    CARD("Card"),
+    NONE("None");
+
+    companion object {
+        fun fromString(value: String): PaymentMethod =
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) || it.label.equals(value, ignoreCase = true) }
+                ?: CASH
+    }
+}
+
 data class TokenItem(
     val id: Long = 0,
     val tokenNumber: Int,
@@ -47,6 +73,9 @@ data class TokenItem(
     val deskName: String,
     val urduDeskName: String = "",
     val status: TokenStatus,
+    val feeAmount: Int = 0,
+    val paymentStatus: PaymentStatus = PaymentStatus.PAID,
+    val paymentMethod: PaymentMethod = PaymentMethod.CASH,
     val issuedAtMillis: Long,
     val calledAtMillis: Long? = null,
     val completedAtMillis: Long? = null
@@ -56,18 +85,31 @@ data class DeskRoom(
     val id: Long = 0,
     val name: String,
     val urduName: String = "",
-    val category: ServiceCategory
+    val category: ServiceCategory,
+    val defaultFee: Int? = null
 )
 
 data class ClinicSettings(
     val clinicName: String = "My Clinic",
     val activeDeskId: Long = 1L,
     val nextTokenNumber: Int = 1,
+    val defaultDoctorFee: Int = 500,
+    val defaultLabFee: Int = 300,
+    val defaultPharmacyFee: Int = 0,
     val voiceLanguage: VoiceLanguage = VoiceLanguage.URDU,
     val voiceSpeed: Float = 0.95f,
     val chimeEnabled: Boolean = true,
     val speakOnMobileController: Boolean = false
-)
+) {
+    fun defaultFeeFor(category: ServiceCategory, desk: DeskRoom? = null): Int {
+        desk?.defaultFee?.let { if (it >= 0) return it }
+        return when (category) {
+            ServiceCategory.DOCTOR -> defaultDoctorFee
+            ServiceCategory.LAB -> defaultLabFee
+            ServiceCategory.PHARMACY -> defaultPharmacyFee
+        }
+    }
+}
 
 data class CallAnnouncementEvent(
     val eventId: Long = System.nanoTime(),

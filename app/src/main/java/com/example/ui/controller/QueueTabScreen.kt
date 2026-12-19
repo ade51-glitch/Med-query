@@ -37,7 +37,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +59,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentStatus
 import com.example.data.model.TokenItem
 import com.example.data.model.TokenStatus
 import com.example.ui.components.CategoryBadge
@@ -87,10 +96,12 @@ fun QueueTabScreen(
     onCallToken: (Long) -> Unit,
     onMarkTokenNoShow: (Long) -> Unit,
     onRecallToken: (Long) -> Unit,
+    onUpdateTokenPayment: (Long, Int, PaymentStatus, PaymentMethod) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var selectedFilter by remember { mutableStateOf(QueueFilterTab.WAITING) }
     var searchQuery by remember { mutableStateOf("") }
+    var editingPaymentToken by remember { mutableStateOf<TokenItem?>(null) }
 
     val baseList = when (selectedFilter) {
         QueueFilterTab.WAITING -> state.allWaitingTokens
@@ -239,6 +250,13 @@ fun QueueTabScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // Daily Revenue & Payment Summary Card
+            if (state.allTokens.isNotEmpty() && searchQuery.isBlank()) {
+                item {
+                    PaymentSummaryCard(state = state)
+                }
+            }
+
             if (state.currentServing != null && selectedFilter == QueueFilterTab.WAITING && searchQuery.isBlank()) {
                 item {
                     val current = state.currentServing
@@ -311,7 +329,8 @@ fun QueueTabScreen(
                         nowMillis = state.nowMillis,
                         onCallNow = { onCallToken(token.id) },
                         onMarkNoShow = { onMarkTokenNoShow(token.id) },
-                        onRecallToQueue = { onRecallToken(token.id) }
+                        onRecallToQueue = { onRecallToken(token.id) },
+                        onEditPayment = { editingPaymentToken = token }
                     )
                 }
             }
@@ -319,6 +338,199 @@ fun QueueTabScreen(
             item { Spacer(Modifier.height(12.dp)) }
         }
     }
+
+    editingPaymentToken?.let { target ->
+        EditPaymentDialog(
+            token = target,
+            onDismiss = { editingPaymentToken = null },
+            onSave = { fee, status, method ->
+                onUpdateTokenPayment(target.id, fee, status, method)
+                editingPaymentToken = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun PaymentSummaryCard(state: ClinicQueueUiState) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = ClinicalSurface,
+        border = BorderStroke(1.dp, ClinicalBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("payment_summary_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Payments,
+                        contentDescription = null,
+                        tint = EmeraldDark,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Today's Payments",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = InkDark
+                    )
+                }
+                Text(
+                    text = "${state.paidCount} paid · ${state.pendingCount} pending",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateMuted
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = EmeraldSoft,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text("COLLECTED", style = MaterialTheme.typography.labelSmall, color = EmeraldDark)
+                        Text(
+                            text = "Rs ${state.totalCollectedPkr}",
+                            fontFamily = JetBrainsMono,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = EmeraldDark
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = AmberSoft,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text("PENDING", style = MaterialTheme.typography.labelSmall, color = AmberDark)
+                        Text(
+                            text = "Rs ${state.totalPendingPkr}",
+                            fontFamily = JetBrainsMono,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = AmberDark
+                        )
+                    }
+                }
+            }
+            val breakdown = buildList {
+                if (state.cashTotalPkr > 0) add("Cash: Rs ${state.cashTotalPkr}")
+                if (state.easypaisaTotalPkr > 0) add("Easypaisa: Rs ${state.easypaisaTotalPkr}")
+                if (state.jazzcashTotalPkr > 0) add("JazzCash: Rs ${state.jazzcashTotalPkr}")
+                if (state.cardTotalPkr > 0) add("Card: Rs ${state.cardTotalPkr}")
+            }
+            if (breakdown.isNotEmpty()) {
+                Text(
+                    text = breakdown.joinToString("  ·  "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateMuted
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditPaymentDialog(
+    token: TokenItem,
+    onDismiss: () -> Unit,
+    onSave: (Int, PaymentStatus, PaymentMethod) -> Unit
+) {
+    var feeText by remember(token.id) { mutableStateOf(token.feeAmount.toString()) }
+    var status by remember(token.id) { mutableStateOf(token.paymentStatus) }
+    var method by remember(token.id) {
+        mutableStateOf(
+            if (token.paymentMethod == PaymentMethod.NONE) PaymentMethod.CASH else token.paymentMethod
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Payment · Token #${token.tokenNumber}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = if (status == PaymentStatus.FREE) "0" else feeText,
+                    onValueChange = { feeText = it.filter { ch -> ch.isDigit() }.take(7) },
+                    enabled = status != PaymentStatus.FREE,
+                    label = { Text("Fee Amount (PKR)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PaymentStatus.entries.forEach { st ->
+                        FilterChip(
+                            selected = status == st,
+                            onClick = { status = st },
+                            label = { Text(st.label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = RoyalBlueSoft,
+                                selectedLabelColor = RoyalBlue
+                            )
+                        )
+                    }
+                }
+                if (status == PaymentStatus.PAID) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Payment Method", style = MaterialTheme.typography.labelMedium, color = SlateMuted)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(PaymentMethod.CASH, PaymentMethod.EASYPAISA).forEach { m ->
+                                FilterChip(
+                                    selected = method == m,
+                                    onClick = { method = m },
+                                    label = { Text(m.label) }
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(PaymentMethod.JAZZCASH, PaymentMethod.CARD).forEach { m ->
+                                FilterChip(
+                                    selected = method == m,
+                                    onClick = { method = m },
+                                    label = { Text(m.label) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val fee = if (status == PaymentStatus.FREE) 0 else feeText.toIntOrNull() ?: 0
+                    val finalMethod = if (status == PaymentStatus.PAID) method else PaymentMethod.NONE
+                    onSave(fee, status, finalMethod)
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue)
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable
@@ -358,7 +570,8 @@ private fun QueueTokenCard(
     nowMillis: Long,
     onCallNow: () -> Unit,
     onMarkNoShow: () -> Unit,
-    onRecallToQueue: () -> Unit
+    onRecallToQueue: () -> Unit,
+    onEditPayment: () -> Unit
 ) {
     val (badgeBg, badgeFg) = when (token.status) {
         TokenStatus.WAITING -> RoyalBlueSoft to RoyalBlue
@@ -427,6 +640,28 @@ private fun QueueTokenCard(
                             style = MaterialTheme.typography.bodyMedium,
                             color = SlateMuted
                         )
+                        val (payBg, payFg, payLabel) = when (token.paymentStatus) {
+                            PaymentStatus.PAID -> Triple(EmeraldSoft, EmeraldDark, "Paid Rs ${token.feeAmount} · ${token.paymentMethod.label}")
+                            PaymentStatus.PENDING -> Triple(AmberSoft, AmberDark, "Pending Rs ${token.feeAmount} · Tap to update")
+                            PaymentStatus.FREE -> Triple(RoyalBlueSoft, RoyalBlue, "Free")
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = payBg,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onEditPayment)
+                                .testTag("queue_pay_badge_${token.tokenNumber}")
+                        ) {
+                            Text(
+                                text = payLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = payFg,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
                     }
                 }
                 CategoryBadge(category = token.category)

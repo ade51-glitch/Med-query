@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Clinic Queue — Laptop Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Auth / Setup Screen -->
+  <div id="auth-screen" class="auth-shell">
+    <div class="auth-card">
+      <div class="brand-row">
+        <div class="brand-mark">CQ</div>
+        <div>
+          <div class="brand-title">Clinic Queue</div>
+          <div class="brand-sub">Laptop Cloud Dashboard · Real-time Sync</div>
+        </div>
+      </div>
+
+      <p class="auth-desc">
+        Operate tokens, call patients with chime &amp; Urdu/English voice, collect payments, print thermal receipts, and run the live waiting-room TV screen directly from your laptop — even when the phone is switched off.
+      </p>
+
+      <div id="setup-notice" class="notice-card hidden">
+        <div class="notice-title">One-Time Firebase Web App ID</div>
+        <p class="notice-text">
+          Firebase Console → Project Settings → Your apps → <strong>Add Web App (&lt;/&gt;)</strong> → paste the Web <code>appId</code> below (saved only in this browser).
+        </p>
+        <input id="web-app-id-input" type="text" placeholder="1:226939546831:web:..." class="field-input mono" />
+        <button id="save-config-btn" class="btn btn-secondary full-width">Save Web App ID</button>
+      </div>
+
+      <div id="auth-error" class="error-banner hidden"></div>
+
+      <button id="google-signin-btn" class="btn btn-primary full-width btn-lg">
+        <span>Sign in with Google</span>
+      </button>
+
+      <div class="auth-footer">
+        <span>Use the same Google account as your Clinic Queue Android app.</span>
+        <button id="toggle-config-btn" class="link-btn" type="button">Configure Web App ID</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Dashboard Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-mark sm">CQ</div>
+        <div>
+          <div id="sidebar-clinic-name" class="sidebar-clinic">My Clinic</div>
+          <div class="sync-pill"><span class="dot"></span> Live Cloud Sync</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" aria-label="Dashboard sections">
+        <button class="nav-item active" data-tab="call">Call &amp; Queue</button>
+        <button class="nav-item" data-tab="issue">Issue Token &amp; Bill</button>
+        <button class="nav-item" data-tab="payments">Payments &amp; Revenue</button>
+        <button class="nav-item" data-tab="settings">Rooms &amp; Settings</button>
+        <button class="nav-item" data-tab="tv">Live TV Display</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="user-email" class="user-email">—</div>
+        <button id="signout-btn" class="btn btn-outline full-width" type="button">Sign Out</button>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <!-- Top Stats Bar -->
+      <header class="topbar">
+        <div>
+          <h1 id="page-title" class="page-title">Call &amp; Queue</h1>
+          <div id="page-subtitle" class="page-sub">Real-time synced with your phone &amp; waiting-room TV</div>
+        </div>
+        <div class="top-stats">
+          <div class="stat-pill">
+            <span class="stat-label">Waiting</span>
+            <span id="stat-waiting" class="stat-value mono">0</span>
+          </div>
+          <div class="stat-pill emerald">
+            <span class="stat-label">Collected</span>
+            <span id="stat-collected" class="stat-value mono">Rs 0</span>
+          </div>
+          <div class="stat-pill amber">
+            <span class="stat-label">Pending</span>
+            <span id="stat-pending" class="stat-value mono">Rs 0</span>
+          </div>
+        </div>
+      </header>
+
+      <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+      <!-- TAB: CALL & QUEUE -->
+      <section id="tab-call" class="tab-panel">
+        <div class="grid-2">
+          <div class="card hero-serving">
+            <div class="card-head">
+              <span class="badge-live">NOW SERVING</span>
+              <select id="active-desk-select" class="desk-select" aria-label="Active Room"></select>
+            </div>
+            <div id="serving-number" class="hero-number">—</div>
+            <div id="serving-meta" class="hero-meta">No patient currently at desk</div>
+            <div id="serving-payment" class="hero-pay"></div>
+
+            <div class="btn-grid-2">
+              <button id="call-next-btn" class="btn btn-primary btn-lg" type="button">Call Next</button>
+              <button id="call-again-btn" class="btn btn-dark btn-lg" type="button">Call Again</button>
+              <button id="mark-done-btn" class="btn btn-emerald" type="button">Mark Done</button>
+              <button id="mark-noshow-btn" class="btn btn-crimson" type="button">No-Show</button>
+            </div>
+
+            <div class="specific-call-row">
+              <input id="specific-token-input" type="number" min="1" max="999999" placeholder="Call specific # (e.g. 12)" class="field-input mono" />
+              <button id="call-specific-btn" class="btn btn-secondary" type="button">Call #</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Queue List</h2>
+              <div class="seg-group">
+                <button class="seg-btn active" data-qfilter="WAITING" type="button">Waiting (<span id="qf-waiting">0</span>)</button>
+                <button class="seg-btn" data-qfilter="DONE" type="button">Done (<span id="qf-done">0</span>)</button>
+                <button class="seg-btn" data-qfilter="NO_SHOW" type="button">No-Show (<span id="qf-noshow">0</span>)</button>
+              </div>
+            </div>
+            <input id="queue-search" type="search" placeholder="Search token #, patient name, or room..." class="field-input" />
+            <div id="queue-list" class="queue-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: ISSUE TOKEN & BILL -->
+      <section id="tab-issue" class="tab-panel hidden">
+        <div class="grid-2">
+          <form id="issue-form" class="card form-stack">
+            <h2>Issue New Token</h2>
+            <div class="field-group">
+              <label>Service Category</label>
+              <div class="chip-row" id="issue-cat-chips">
+                <button type="button" class="chip active" data-cat="Doctor">Doctor</button>
+                <button type="button" class="chip" data-cat="Lab">Lab</button>
+                <button type="button" class="chip" data-cat="Pharmacy">Pharmacy</button>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="issue-desk-select">Assign Room / Counter</label>
+              <select id="issue-desk-select" class="field-input"></select>
+            </div>
+
+            <div class="field-group">
+              <label for="issue-patient-name">Patient Name (Optional)</label>
+              <input id="issue-patient-name" type="text" maxlength="100" placeholder="Leave blank for quick token" class="field-input" />
+            </div>
+
+            <div class="billing-box">
+              <div class="field-row">
+                <div class="field-group flex-1">
+                  <label for="issue-fee-input">Fee Amount (PKR)</label>
+                  <input id="issue-fee-input" type="number" min="0" max="1000000" value="500" class="field-input mono" />
+                </div>
+                <div class="field-group">
+                  <label>Payment Status</label>
+                  <div class="chip-row" id="issue-pay-status-chips">
+                    <button type="button" class="chip active emerald" data-pstatus="PAID">Paid</button>
+                    <button type="button" class="chip amber" data-pstatus="PENDING">Pending</button>
+                    <button type="button" class="chip" data-pstatus="FREE">Free</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="field-group" id="issue-method-group">
+                <label>Payment Method</label>
+                <div class="chip-row" id="issue-pay-method-chips">
+                  <button type="button" class="chip active" data-pmethod="CASH">Cash</button>
+                  <button type="button" class="chip" data-pmethod="EASYPAISA">Easypaisa</button>
+                  <button type="button" class="chip" data-pmethod="JAZZCASH">JazzCash</button>
+                  <button type="button" class="chip" data-pmethod="CARD">Card</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="btn-grid-2">
+              <button type="submit" id="issue-submit-btn" class="btn btn-primary btn-lg">Issue Token</button>
+              <button type="button" id="issue-and-print-btn" class="btn btn-dark btn-lg">Issue &amp; Print</button>
+            </div>
+          </form>
+
+          <div class="card slip-card">
+            <div class="slip-header">Token Slip Preview</div>
+            <div id="slip-preview" class="slip-preview">
+              <div class="empty-msg">Issue a token to preview &amp; print its receipt slip.</div>
+            </div>
+            <div class="btn-grid-2" id="slip-actions">
+              <button type="button" id="print-slip-btn" class="btn btn-outline" disabled>Print Receipt</button>
+              <button type="button" id="call-slip-btn" class="btn btn-primary" disabled>Call Now</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: PAYMENTS & REVENUE -->
+      <section id="tab-payments" class="tab-panel hidden">
+        <div class="kpi-grid">
+          <div class="kpi-card emerald">
+            <div class="kpi-label">Total Collected</div>
+            <div id="rev-collected" class="kpi-val mono">Rs 0</div>
+          </div>
+          <div class="kpi-card amber">
+            <div class="kpi-label">Pending Due</div>
+            <div id="rev-pending" class="kpi-val mono">Rs 0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Cash</div>
+            <div id="rev-cash" class="kpi-val mono">Rs 0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Easypaisa / JazzCash / Card</div>
+            <div id="rev-digital" class="kpi-val mono">Rs 0</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Payment Ledger</h2>
+            <div class="row-actions">
+              <select id="pay-filter-select" class="desk-select">
+                <option value="ALL">All Tokens</option>
+                <option value="PENDING">Pending Only</option>
+                <option value="PAID">Paid Only</option>
+                <option value="FREE">Free Only</option>
+              </select>
+              <button id="export-csv-btn" class="btn btn-outline" type="button">Export CSV</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Token</th>
+                  <th>Patient</th>
+                  <th>Room</th>
+                  <th>Status</th>
+                  <th>Fee</th>
+                  <th>Payment</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="payments-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: ROOMS & SETTINGS -->
+      <section id="tab-settings" class="tab-panel hidden">
+        <div class="grid-2">
+          <div class="card form-stack">
+            <h2>Clinic &amp; Default Fees</h2>
+            <div class="field-group">
+              <label for="cfg-clinic-name">Clinic Name</label>
+              <input id="cfg-clinic-name" type="text" maxlength="80" class="field-input" />
+            </div>
+            <div class="field-row-3">
+              <div class="field-group">
+                <label for="cfg-fee-doctor">Doctor (Rs)</label>
+                <input id="cfg-fee-doctor" type="number" min="0" max="1000000" class="field-input mono" />
+              </div>
+              <div class="field-group">
+                <label for="cfg-fee-lab">Lab (Rs)</label>
+                <input id="cfg-fee-lab" type="number" min="0" max="1000000" class="field-input mono" />
+              </div>
+              <div class="field-group">
+                <label for="cfg-fee-pharmacy">Pharmacy (Rs)</label>
+                <input id="cfg-fee-pharmacy" type="number" min="0" max="1000000" class="field-input mono" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field-group flex-1">
+                <label for="cfg-voice-lang">Voice Language</label>
+                <select id="cfg-voice-lang" class="field-input">
+                  <option value="URDU">Urdu</option>
+                  <option value="ENGLISH">English</option>
+                  <option value="BILINGUAL">Bilingual (Urdu + English)</option>
+                </select>
+              </div>
+              <div class="field-group flex-1">
+                <label for="cfg-voice-speed">Voice Speed (<span id="cfg-speed-label">0.95x</span>)</label>
+                <input id="cfg-voice-speed" type="range" min="0.6" max="1.4" step="0.05" value="0.95" />
+              </div>
+            </div>
+            <label class="toggle-row">
+              <input id="cfg-chime-enabled" type="checkbox" checked />
+              <span>Play notification bell chime before announcement</span>
+            </label>
+            <div class="btn-grid-2">
+              <button id="save-settings-btn" class="btn btn-primary" type="button">Save Settings</button>
+              <button id="test-voice-btn" class="btn btn-outline" type="button">Test Bell &amp; Voice</button>
+            </div>
+            <hr class="divider" />
+            <div class="danger-zone">
+              <div>
+                <div class="danger-title">Daily Token Counter Reset</div>
+                <div class="page-sub">Next token is #<span id="cfg-next-num">1</span></div>
+              </div>
+              <div class="row-actions">
+                <button id="reset-counter-only-btn" class="btn btn-outline" type="button">Counter → #1</button>
+                <button id="reset-all-btn" class="btn btn-crimson" type="button">Clear Queue &amp; #1</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card form-stack">
+            <div class="card-head">
+              <h2>Doctors &amp; Rooms</h2>
+            </div>
+            <form id="add-desk-form" class="add-desk-box">
+              <input id="new-desk-name" type="text" maxlength="80" placeholder="Room name (e.g. Dr Ali Room 2)" required class="field-input" />
+              <input id="new-desk-urdu" type="text" maxlength="80" placeholder="Urdu voice name (optional)" class="field-input" />
+              <div class="field-row">
+                <select id="new-desk-cat" class="field-input flex-1">
+                  <option value="Doctor">Doctor</option>
+                  <option value="Lab">Lab</option>
+                  <option value="Pharmacy">Pharmacy</option>
+                </select>
+                <input id="new-desk-fee" type="number" min="0" max="1000000" placeholder="Fee override" class="field-input mono flex-1" />
+                <button type="submit" class="btn btn-primary">Add</button>
+              </div>
+            </form>
+            <div id="desks-list" class="desks-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: LIVE TV DISPLAY -->
+      <section id="tab-tv" class="tab-panel hidden">
+        <div id="tv-board" class="tv-board">
+          <div class="tv-topbar">
+            <div id="tv-clinic-name" class="tv-clinic">MY CLINIC</div>
+            <div class="tv-top-right">
+              <span id="tv-clock" class="tv-clock mono">00:00</span>
+              <button id="tv-fullscreen-btn" class="btn btn-outline-light" type="button">Fullscreen</button>
+              <button id="tv-sound-btn" class="btn btn-primary" type="button">Enable Audio</button>
+            </div>
+          </div>
+          <div class="tv-body">
+            <div class="tv-now">
+              <div class="tv-label">NOW SERVING · ابھی باری ہے</div>
+              <div id="tv-serving-num" class="tv-big-num">—</div>
+              <div id="tv-serving-room" class="tv-room">Waiting for call...</div>
+              <div id="tv-serving-patient" class="tv-patient"></div>
+            </div>
+            <div class="tv-side">
+              <div class="tv-side-head">RECENTLY CALLED</div>
+              <div id="tv-recent-list" class="tv-recent-list"></div>
+              <div class="tv-waiting-box">
+                <span>WAITING</span>
+                <strong id="tv-waiting-count" class="mono">0</strong>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Payment Modal -->
+  <div id="payment-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pay-modal-title">
+    <div class="modal-card">
+      <h3 id="pay-modal-title">Update Payment</h3>
+      <div class="field-group">
+        <label for="modal-fee-input">Fee Amount (PKR)</label>
+        <input id="modal-fee-input" type="number" min="0" max="1000000" class="field-input mono" />
+      </div>
+      <div class="field-group">
+        <label for="modal-status-select">Payment Status</label>
+        <select id="modal-status-select" class="field-input">
+          <option value="PAID">Paid</option>
+          <option value="PENDING">Pending</option>
+          <option value="FREE">Free</option>
+        </select>
+      </div>
+      <div class="field-group" id="modal-method-group">
+        <label for="modal-method-select">Payment Method</label>
+        <select id="modal-method-select" class="field-input">
+          <option value="CASH">Cash</option>
+          <option value="EASYPAISA">Easypaisa</option>
+          <option value="JAZZCASH">JazzCash</option>
+          <option value="CARD">Card</option>
+        </select>
+      </div>
+      <div class="btn-grid-2">
+        <button id="modal-cancel-btn" class="btn btn-outline" type="button">Cancel</button>
+        <button id="modal-save-btn" class="btn btn-primary" type="button">Save Payment</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

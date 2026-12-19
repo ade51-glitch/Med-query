@@ -3,6 +3,8 @@ package com.example.data.repository
 import com.example.data.model.CallAnnouncementEvent
 import com.example.data.model.ClinicSettings
 import com.example.data.model.DeskRoom
+import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentStatus
 import com.example.data.model.ServiceCategory
 import com.example.data.model.TokenItem
 import com.example.data.model.VoiceLanguage
@@ -11,8 +13,8 @@ import kotlinx.coroutines.flow.SharedFlow
 
 /**
  * Reactive Queue Repository contract.
- * Implemented locally via Room + SharedFlow for instant zero-backend synchronization,
- * and structured so a Firebase/Supabase remote implementation can be swapped in seamlessly.
+ * Implemented via FirestoreQueueRepository for live multi-device (phone + laptop) cloud sync
+ * and RoomQueueRepository for local-only fallback and unit tests.
  */
 interface QueueRepository {
     val tokensFlow: Flow<List<TokenItem>>
@@ -29,15 +31,29 @@ interface QueueRepository {
     suspend fun callTokenById(tokenId: Long): TokenItem?
     suspend fun recallTokenToQueue(tokenId: Long)
     suspend fun markTokenNoShow(tokenId: Long)
-    suspend fun issueNewToken(category: ServiceCategory, desk: DeskRoom, patientName: String = ""): TokenItem
+    suspend fun issueNewToken(
+        category: ServiceCategory,
+        desk: DeskRoom,
+        patientName: String = "",
+        feeAmount: Int = 0,
+        paymentStatus: PaymentStatus = PaymentStatus.PAID,
+        paymentMethod: PaymentMethod = PaymentMethod.CASH
+    ): TokenItem
+    suspend fun updateTokenPayment(
+        tokenId: Long,
+        feeAmount: Int,
+        paymentStatus: PaymentStatus,
+        paymentMethod: PaymentMethod
+    )
     suspend fun resetDailyCounter(clearExistingTokens: Boolean)
 
     suspend fun setActiveDesk(deskId: Long)
-    suspend fun addDesk(name: String, urduName: String = "", category: ServiceCategory)
+    suspend fun addDesk(name: String, urduName: String = "", category: ServiceCategory, defaultFee: Int? = null)
     suspend fun updateDesk(desk: DeskRoom)
     suspend fun deleteDesk(deskId: Long)
 
     suspend fun updateClinicName(name: String)
+    suspend fun updateDefaultFees(doctorFee: Int, labFee: Int, pharmacyFee: Int)
     suspend fun updateVoiceLanguage(language: VoiceLanguage)
     suspend fun updateVoiceSpeed(speed: Float)
     suspend fun updateChimeEnabled(enabled: Boolean)
