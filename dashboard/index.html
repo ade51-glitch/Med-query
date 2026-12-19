@@ -64,6 +64,7 @@
         <button class="nav-item" data-tab="payments">Payments &amp; Accounts</button>
         <button class="nav-item" data-tab="settings">Rooms &amp; Settings</button>
         <button class="nav-item" data-tab="tv">Live TV Display</button>
+        <button class="nav-item hidden" id="nav-admin-btn" data-tab="admin">Admin Panel</button>
       </nav>
 
       <div class="sidebar-footer">
@@ -602,6 +603,161 @@
           </div>
         </div>
       </section>
+
+      <!-- TAB: ADMIN PANEL (Admin Only) -->
+      <section id="tab-admin" class="tab-panel hidden">
+        <div class="kpi-grid-5">
+          <div class="kpi-card indigo">
+            <div class="kpi-label">Total Clinics</div>
+            <div id="adm-kpi-total" class="kpi-val mono">0</div>
+          </div>
+          <div class="kpi-card emerald">
+            <div class="kpi-label">Active Paid</div>
+            <div id="adm-kpi-active" class="kpi-val mono">0</div>
+          </div>
+          <div class="kpi-card amber">
+            <div class="kpi-label">Free Trial</div>
+            <div id="adm-kpi-trial" class="kpi-val mono">0</div>
+          </div>
+          <div class="kpi-card crimson">
+            <div class="kpi-label">Expired / Blocked</div>
+            <div id="adm-kpi-attention" class="kpi-val mono">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Unused Keys</div>
+            <div id="adm-kpi-keys" class="kpi-val mono">0</div>
+          </div>
+        </div>
+
+        <div class="subtab-bar" role="tablist">
+          <button type="button" class="subtab-btn active" data-admsub="licenses">Clinic Licenses</button>
+          <button type="button" class="subtab-btn" data-admsub="keys">License Keys</button>
+          <button type="button" class="subtab-btn" data-admsub="updates">App Updates</button>
+        </div>
+
+        <!-- ADMIN SUB-TAB: CLINIC LICENSES -->
+        <div id="admsub-licenses" class="card">
+          <div class="card-head">
+            <h2>Registered Clinics</h2>
+            <div class="row-actions">
+              <input id="adm-search" type="search" placeholder="Search clinic, email, key, device..." class="field-input" style="min-width:230px" />
+              <select id="adm-filter" class="desk-select">
+                <option value="ALL">All Statuses</option>
+                <option value="ACTIVE">Active Paid</option>
+                <option value="TRIAL">Active Trial</option>
+                <option value="ATTENTION">Expired / Blocked</option>
+              </select>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Clinic</th>
+                  <th>Account Email</th>
+                  <th>Status</th>
+                  <th>Expires</th>
+                  <th>Device Lock</th>
+                  <th>Notes / Devices</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="adm-licenses-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- ADMIN SUB-TAB: LICENSE KEYS -->
+        <div id="admsub-keys" class="hidden">
+          <div class="card form-stack" style="margin-bottom:16px">
+            <h2>Generate New License Key</h2>
+            <form id="adm-gen-key-form" class="field-row">
+              <div class="field-group flex-1">
+                <label for="adm-key-label">Clinic Label / Customer Name</label>
+                <input id="adm-key-label" type="text" maxlength="80" placeholder="e.g. City Care Clinic" class="field-input" />
+              </div>
+              <div class="field-group" style="width:140px">
+                <label for="adm-key-days">Duration (Days)</label>
+                <input id="adm-key-days" type="number" min="1" max="3650" value="30" required class="field-input mono" />
+              </div>
+              <div class="chip-row" style="padding-bottom:2px">
+                <button type="button" class="chip" data-keydays="30">30d</button>
+                <button type="button" class="chip" data-keydays="90">90d</button>
+                <button type="button" class="chip" data-keydays="365">1y</button>
+              </div>
+              <button type="submit" class="btn btn-primary">Generate Key</button>
+            </form>
+            <div id="adm-generated-banner" class="generated-key-banner hidden">
+              <div>
+                <div class="q-sub">New license key created — send this to customer:</div>
+                <strong id="adm-generated-code" class="mono" style="font-size:20px;color:var(--indigo)">—</strong>
+              </div>
+              <button id="adm-copy-generated-btn" class="btn btn-emerald" type="button">Copy Key</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>All Generated Keys</h2>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>License Key</th>
+                    <th>Label</th>
+                    <th class="num">Days</th>
+                    <th>Status</th>
+                    <th>Used By UID</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="adm-keys-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- ADMIN SUB-TAB: APP UPDATES -->
+        <div id="admsub-updates" class="card form-stack hidden">
+          <h2>Publish In-App Update</h2>
+          <p class="page-sub" style="margin-top:-8px">Updates Android app update prompt immediately for all clinics.</p>
+          <form id="adm-update-form" class="form-stack">
+            <div class="field-row">
+              <div class="field-group flex-1">
+                <label for="adm-upd-code">Latest Version Code (integer)</label>
+                <input id="adm-upd-code" type="number" min="1" max="100000" required value="2" class="field-input mono" />
+              </div>
+              <div class="field-group flex-1">
+                <label for="adm-upd-name">Latest Version Name</label>
+                <input id="adm-upd-name" type="text" maxlength="32" required value="1.1" placeholder="e.g. 1.2" class="field-input mono" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field-group flex-1">
+                <label for="adm-upd-repo">GitHub Repo (owner/repo)</label>
+                <input id="adm-upd-repo" type="text" maxlength="120" placeholder="ade51-glitch/Med-query" class="field-input mono" />
+              </div>
+              <div class="field-group flex-1">
+                <label for="adm-upd-url">Direct APK URL (https://...)</label>
+                <input id="adm-upd-url" type="url" maxlength="500" placeholder="https://github.com/.../app-release.apk" class="field-input mono" />
+              </div>
+            </div>
+            <div class="field-group">
+              <label for="adm-upd-notes">Release Notes</label>
+              <input id="adm-upd-notes" type="text" maxlength="400" placeholder="What's new in this version..." class="field-input" />
+            </div>
+            <label class="toggle-row">
+              <input id="adm-upd-force" type="checkbox" />
+              <span>Force update (users must update before continuing)</span>
+            </label>
+            <div class="row-actions">
+              <button type="submit" class="btn btn-primary btn-lg">Publish Update Config</button>
+              <span id="adm-upd-status" class="page-sub"></span>
+            </div>
+          </form>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -689,6 +845,26 @@
       <div class="btn-grid-2">
         <button id="dm-cancel-btn" class="btn btn-outline" type="button">Cancel</button>
         <button id="dm-save-btn" class="btn btn-primary" type="button">Save Room</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Admin Edit License Modal -->
+  <div id="admin-lic-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="adm-modal-title">
+    <div class="modal-card">
+      <h3 id="adm-modal-title">Edit Clinic License</h3>
+      <div id="adm-modal-sub" class="page-sub"></div>
+      <div class="field-group">
+        <label for="adm-lic-notes">Admin Notes</label>
+        <input id="adm-lic-notes" type="text" maxlength="250" placeholder="Payment reference, phone, city..." class="field-input" />
+      </div>
+      <div class="field-group">
+        <label for="adm-lic-maxdev">Max Devices (1–20)</label>
+        <input id="adm-lic-maxdev" type="number" min="1" max="20" value="1" class="field-input mono" />
+      </div>
+      <div class="btn-grid-2">
+        <button id="adm-modal-cancel-btn" class="btn btn-outline" type="button">Cancel</button>
+        <button id="adm-modal-save-btn" class="btn btn-primary" type="button">Save Changes</button>
       </div>
     </div>
   </div>

@@ -314,7 +314,23 @@ body {
 .hint-inline { color: var(--amber); font-weight: 700; margin-left: 6px; }
 
 .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 18px; }
+.kpi-grid-5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 16px; }
 .kpi-grid-6 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 16px; }
+.generated-key-banner {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+  background: var(--emerald-soft); border: 1px solid #6EE7B7; border-radius: 14px; padding: 12px 16px;
+}
+.status-badge {
+  display: inline-block; font-size: 11px; font-weight: 800; padding: 3px 9px; border-radius: 999px;
+}
+.status-badge.active { background: var(--emerald-soft); color: #065F46; }
+.status-badge.trial { background: var(--amber-soft); color: #92400E; }
+.status-badge.expired { background: var(--crimson-soft); color: #991B1B; }
+.status-badge.blocked { background: #FEE2E2; color: #7F1D1D; }
+.status-badge.unused { background: var(--blue-soft); color: var(--blue); }
+.status-badge.used { background: #E2E8F0; color: #475569; }
+.adm-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+.adm-actions .btn { padding: 5px 8px; font-size: 11px; border-radius: 8px; }
 .kpi-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 14px 16px; }
 .kpi-card.emerald { background: var(--emerald-soft); border-color: #A7F3D0; }
 .kpi-card.amber { background: var(--amber-soft); border-color: #FDE68A; }
@@ -428,6 +444,6 @@ body {
   .nav-list { flex-direction: row; flex-wrap: wrap; }
   .nav-item { width: auto; }
   .sidebar-footer { border-top: none; padding-top: 0; flex-direction: row; align-items: center; }
-  .grid-2, .kpi-grid, .kpi-grid-6, .tv-body { grid-template-columns: 1fr; }
+  .grid-2, .kpi-grid, .kpi-grid-5, .kpi-grid-6, .tv-body { grid-template-columns: 1fr; }
   .tv-big-num { font-size: 96px; }
 }

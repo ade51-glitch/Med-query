@@ -16,13 +16,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.LocalHospital
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
@@ -71,7 +73,7 @@ fun AuthScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(290.dp)
+                .height(300.dp)
                 .background(
                     Brush.linearGradient(
                         listOf(DeepIndigo, RoyalBlue)
@@ -84,6 +86,7 @@ fun AuthScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 28.dp)
                 .widthIn(max = 460.dp)
                 .align(Alignment.Center),
@@ -93,19 +96,19 @@ fun AuthScreen(
             Surface(
                 shape = CircleShape,
                 color = Color.White.copy(alpha = 0.16f),
-                modifier = Modifier.size(84.dp)
+                modifier = Modifier.size(80.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Rounded.LocalHospital,
                         contentDescription = "Clinic Queue",
                         tint = Color.White,
-                        modifier = Modifier.size(44.dp)
+                        modifier = Modifier.size(42.dp)
                     )
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
 
             Text(
                 text = "Clinic Queue",
@@ -115,13 +118,13 @@ fun AuthScreen(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Token Controller, Smart TV Sync & License Manager",
+                text = "Smart Token, Billing & Waiting Room Display",
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.85f),
+                color = Color.White.copy(alpha = 0.88f),
                 textAlign = TextAlign.Center
             )
 
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(26.dp))
 
             Surface(
                 shape = RoundedCornerShape(24.dp),
@@ -160,14 +163,14 @@ fun AuthScreen(
                     }
 
                     Text(
-                        text = "Sign in to activate your clinic",
+                        text = "Welcome to your clinic desk",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = InkDark,
                         textAlign = TextAlign.Center
                     )
                     Text(
-                        text = "Each Google account protects one clinic license and locks securely to your reception device.",
+                        text = "Sign in with Google to keep your queue, billing, and reports synced across phone and laptop.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = SlateMuted,
                         textAlign = TextAlign.Center
@@ -179,18 +182,18 @@ fun AuthScreen(
                     ) {
                         FeatureRow(
                             icon = Icons.Rounded.CastConnected,
-                            title = "Instant Wi-Fi Smart TV Display",
-                            subtitle = "Zero cloud fees for daily patient tokens"
+                            title = "Live Smart TV & Laptop Sync",
+                            subtitle = "Operate tokens from phone, laptop, or waiting-room TV"
                         )
                         FeatureRow(
                             icon = Icons.Rounded.RecordVoiceOver,
                             title = "Urdu & English Voice Calls",
-                            subtitle = "Same voice chime streamed to TV"
+                            subtitle = "Bell chime and clear token announcements on TV"
                         )
                         FeatureRow(
-                            icon = Icons.Rounded.Lock,
-                            title = "Single-Device License Lock",
-                            subtitle = "Works offline with 3-day grace cache"
+                            icon = Icons.Rounded.AccountBalanceWallet,
+                            title = "Billing, Cashbook & Reports",
+                            subtitle = "Track dues, expenses, doctor shares, and PDF/Excel"
                         )
                     }
 
@@ -241,6 +244,13 @@ fun AuthScreen(
                             )
                         }
                     }
+
+                    Text(
+                        text = "No password needed · Your clinic records stay safely backed up",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SlateMuted,
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         }

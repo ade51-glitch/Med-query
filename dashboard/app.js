@@ -21,6 +21,7 @@ import {
   updateDoc,
   writeBatch,
   deleteField,
+  Timestamp,
 } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-firestore.js';
 
 // Public Firebase client config matching app/google-services.json (gen-lang-client-0052934623)
@@ -86,6 +87,13 @@ const state = {
   audioEnabled: false,
   editingPaymentTokenId: null,
   editingDeskId: null,
+  isAdmin: false,
+  adminSubTab: 'licenses',
+  adminLicenses: [],
+  adminCodes: [],
+  adminUpdateConfig: null,
+  adminGeneratedCode: '',
+  editingLicenseId: null,
   syncHealthy: false,
   syncError: null,
   lastSyncedAt: null,
@@ -504,6 +512,14 @@ function initFirebase() {
   onAuthStateChanged(state.auth, async (user) => {
     state.user = user;
     cleanupListeners();
+    state.isAdmin = false;
+    state.adminLicenses = [];
+    state.adminCodes = [];
+    state.adminUpdateConfig = null;
+    $('nav-admin-btn')?.classList.add('hidden');
+    if (!$('tab-admin')?.classList.contains('hidden')) {
+      document.querySelector('.nav-item[data-tab="call"]')?.click();
+    }
     if (!user) {
       $('auth-screen').classList.remove('hidden');
       $('app-shell').classList.add('hidden');
@@ -520,6 +536,7 @@ function initFirebase() {
     setSyncStatus('connecting');
     await ensureSeeded();
     startListeners();
+    await checkAndStartAdmin(user);
   });
   return true;
 }
@@ -703,6 +720,7 @@ async function forceRefreshFromServer() {
     state.closings = cSnap.docs.map(parseClosingDoc).sort((a, b) => b.dateKey.localeCompare(a.dateKey));
     cleanupListeners();
     startListeners();
+    if (state.isAdmin) startAdminListeners();
     renderDesks();
     renderAll();
     syncSettingsForm();
@@ -1986,6 +2004,19 @@ document.body.addEventListener('click', async (e) => {
       await deleteDoc(clinicRefs().deskDoc(t.dataset.deldesk));
       setSyncStatus('live');
       showToast('Room removed');
+    } else if (t.dataset.admExtend) {
+      const [id, daysStr] = t.dataset.admExtend.split('|');
+      await adminExtendLicense(id, Number(daysStr));
+    } else if (t.dataset.admReset) {
+      await adminResetDevice(t.dataset.admReset);
+    } else if (t.dataset.admToggle) {
+      await adminToggleBlock(t.dataset.admToggle);
+    } else if (t.dataset.admEdit) {
+      openAdminLicenseModal(t.dataset.admEdit);
+    } else if (t.dataset.admCopyKey) {
+      await copyText(t.dataset.admCopyKey, 'License key copied');
+    } else if (t.dataset.admDelKey) {
+      await adminDeleteKey(t.dataset.admDelKey);
     }
   } catch (err) {
     reportError('Action failed', err);
@@ -2140,5 +2171,356 @@ $('tv-fullscreen-btn').onclick = () => {
 setInterval(() => {
   $('tv-clock').textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }, 1000);
+
+/* ─── Admin Panel (Verified Admin Only) ─── */
+const PRIMARY_ADMIN_EMAIL = 'adebutt51@gmail.com';
+
+async function copyText(text, okMsg = 'Copied') {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(okMsg);
+  } catch {
+    showToast(text);
+  }
+}
+
+function toMillis(ts) {
+  if (!ts) return 0;
+  if (typeof ts.toMillis === 'function') return ts.toMillis();
+  if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+  const n = Number(ts);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function isLicenseExpired(lic) {
+  return lic.expiresAtMillis > 0 && lic.expiresAtMillis < Date.now();
+}
+
+function formatDateShort(ms) {
+  if (!ms) return '—';
+  return new Date(ms).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+function generateSecureCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const rand = (len) => {
+    const arr = new Uint8Array(len);
+    crypto.getRandomValues(arr);
+    return Array.from(arr, (b) => chars[b % chars.length]).join('');
+  };
+  return `CQ-${rand(4)}-${rand(4)}`;
+}
+
+async function checkAndStartAdmin(user) {
+  try {
+    const emailMatch = user.emailVerified && String(user.email || '').toLowerCase() === PRIMARY_ADMIN_EMAIL;
+    let isListed = false;
+    if (!emailMatch) {
+      const snap = await getDoc(doc(state.db, 'admins', user.uid));
+      isListed = snap.exists();
+    }
+    if (emailMatch || isListed) {
+      state.isAdmin = true;
+      $('nav-admin-btn')?.classList.remove('hidden');
+      startAdminListeners();
+    }
+  } catch {
+    // Non-admin or lookup failed; keep Admin Panel hidden.
+  }
+}
+
+function startAdminListeners() {
+  if (!state.isAdmin || !state.db) return;
+  state.unsubs.push(
+    onSnapshot(collection(state.db, 'licenses'), (snap) => {
+      state.adminLicenses = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          userId: data.userId || d.id,
+          email: data.email || '',
+          clinicName: data.clinicName || 'Clinic',
+          licenseKey: data.licenseKey || '',
+          status: data.status || 'TRIAL',
+          boundDeviceId: data.boundDeviceId || '',
+          maxDevices: Number(data.maxDevices || 1),
+          notes: data.notes || '',
+          expiresAtMillis: toMillis(data.expiresAt),
+          updatedAtMillis: toMillis(data.updatedAt),
+        };
+      }).sort((a, b) => b.updatedAtMillis - a.updatedAtMillis);
+      renderAdminPanel();
+    }, (err) => reportError('Admin licenses error', err))
+  );
+
+  state.unsubs.push(
+    onSnapshot(collection(state.db, 'license_codes'), (snap) => {
+      state.adminCodes = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          code: d.id,
+          clinicLabel: data.clinicLabel || '',
+          durationDays: Number(data.durationDays || 30),
+          used: Boolean(data.used),
+          usedByUid: data.usedByUid || '',
+          createdAtMillis: toMillis(data.createdAt),
+        };
+      }).sort((a, b) => b.createdAtMillis - a.createdAtMillis);
+      renderAdminPanel();
+    }, (err) => reportError('Admin keys error', err))
+  );
+
+  state.unsubs.push(
+    onSnapshot(doc(state.db, 'app_config', 'latest'), (snap) => {
+      if (snap.exists()) {
+        const data = snap.data();
+        state.adminUpdateConfig = {
+          latestVersionCode: Number(data.latestVersionCode || 1),
+          latestVersionName: data.latestVersionName || '1.0',
+          githubRepo: data.githubRepo || '',
+          apkUrl: data.apkUrl || '',
+          releaseNotes: data.releaseNotes || '',
+          forceUpdate: Boolean(data.forceUpdate),
+        };
+        if (!document.activeElement?.closest('#adm-update-form')) {
+          $('adm-upd-code').value = state.adminUpdateConfig.latestVersionCode;
+          $('adm-upd-name').value = state.adminUpdateConfig.latestVersionName;
+          $('adm-upd-repo').value = state.adminUpdateConfig.githubRepo;
+          $('adm-upd-url').value = state.adminUpdateConfig.apkUrl;
+          $('adm-upd-notes').value = state.adminUpdateConfig.releaseNotes;
+          $('adm-upd-force').checked = state.adminUpdateConfig.forceUpdate;
+        }
+        $('adm-upd-status').textContent = `Live: v${state.adminUpdateConfig.latestVersionName} (code ${state.adminUpdateConfig.latestVersionCode})`;
+      }
+    }, (err) => reportError('App config error', err))
+  );
+}
+
+function renderAdminPanel() {
+  if (!state.isAdmin) return;
+  const activeCount = state.adminLicenses.filter((l) => l.status === 'ACTIVE' && !isLicenseExpired(l)).length;
+  const trialCount = state.adminLicenses.filter((l) => l.status === 'TRIAL' && !isLicenseExpired(l)).length;
+  const attentionCount = state.adminLicenses.filter((l) => l.status === 'BLOCKED' || l.status === 'EXPIRED' || isLicenseExpired(l)).length;
+  const unusedKeys = state.adminCodes.filter((c) => !c.used).length;
+
+  $('adm-kpi-total').textContent = state.adminLicenses.length;
+  $('adm-kpi-active').textContent = activeCount;
+  $('adm-kpi-trial').textContent = trialCount;
+  $('adm-kpi-attention').textContent = attentionCount;
+  $('adm-kpi-keys').textContent = unusedKeys;
+
+  const q = ($('adm-search').value || '').trim().toLowerCase();
+  const filter = $('adm-filter').value || 'ALL';
+  const filtered = state.adminLicenses.filter((l) => {
+    const expired = isLicenseExpired(l);
+    const matchF = filter === 'ALL'
+      || (filter === 'ACTIVE' && l.status === 'ACTIVE' && !expired)
+      || (filter === 'TRIAL' && l.status === 'TRIAL' && !expired)
+      || (filter === 'ATTENTION' && (l.status === 'BLOCKED' || l.status === 'EXPIRED' || expired));
+    const matchQ = !q
+      || l.clinicName.toLowerCase().includes(q)
+      || l.email.toLowerCase().includes(q)
+      || l.licenseKey.toLowerCase().includes(q)
+      || l.boundDeviceId.toLowerCase().includes(q);
+    return matchF && matchQ;
+  });
+
+  $('adm-licenses-tbody').innerHTML = filtered.length ? filtered.map((l) => {
+    const expired = isLicenseExpired(l);
+    const badgeCls = l.status === 'BLOCKED' ? 'blocked' : (expired || l.status === 'EXPIRED') ? 'expired' : l.status === 'ACTIVE' ? 'active' : 'trial';
+    const badgeLabel = l.status === 'BLOCKED' ? 'BLOCKED' : (expired && l.status !== 'BLOCKED') ? `${l.status} (EXPIRED)` : l.status;
+    return `<tr>
+      <td><strong>${escapeHtml(l.clinicName)}</strong><div class="q-sub mono">${escapeHtml(l.licenseKey)}</div></td>
+      <td>${escapeHtml(l.email || '—')}</td>
+      <td><span class="status-badge ${badgeCls}">${escapeHtml(badgeLabel)}</span></td>
+      <td class="mono">${escapeHtml(formatDateShort(l.expiresAtMillis))}</td>
+      <td class="mono">${l.boundDeviceId ? escapeHtml(l.boundDeviceId.slice(0, 14)) : '<span class="q-sub">Unlocked</span>'}</td>
+      <td>${l.maxDevices} dev${l.notes ? `<div class="q-sub">${escapeHtml(l.notes)}</div>` : ''}</td>
+      <td>
+        <div class="adm-actions">
+          <button class="btn btn-emerald" data-adm-extend="${escapeHtml(l.id)}|30">+30d</button>
+          <button class="btn btn-secondary" data-adm-extend="${escapeHtml(l.id)}|365">+1y</button>
+          ${l.boundDeviceId ? `<button class="btn btn-outline" data-adm-reset="${escapeHtml(l.id)}">Reset Dev</button>` : ''}
+          <button class="btn ${l.status === 'BLOCKED' ? 'btn-primary' : 'btn-crimson'}" data-adm-toggle="${escapeHtml(l.id)}">${l.status === 'BLOCKED' ? 'Unblock' : 'Block'}</button>
+          <button class="btn btn-outline" data-adm-edit="${escapeHtml(l.id)}">Edit</button>
+        </div>
+      </td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="7" class="empty-msg">No matching clinics found.</td></tr>';
+
+  $('adm-keys-tbody').innerHTML = state.adminCodes.length ? state.adminCodes.map((c) => `
+    <tr>
+      <td class="mono"><strong>${escapeHtml(c.code)}</strong></td>
+      <td>${escapeHtml(c.clinicLabel || '—')}</td>
+      <td class="num">${c.durationDays}</td>
+      <td><span class="status-badge ${c.used ? 'used' : 'unused'}">${c.used ? 'USED' : 'UNUSED'}</span></td>
+      <td class="mono">${c.usedByUid ? escapeHtml(c.usedByUid.slice(0, 10)) : '—'}</td>
+      <td>
+        <div class="adm-actions">
+          <button class="btn btn-outline" data-adm-copy-key="${escapeHtml(c.code)}">Copy</button>
+          <button class="btn btn-crimson" data-adm-del-key="${escapeHtml(c.code)}">Delete</button>
+        </div>
+      </td>
+    </tr>
+  `).join('') : '<tr><td colspan="6" class="empty-msg">No license keys generated yet.</td></tr>';
+}
+
+async function adminExtendLicense(id, addDays) {
+  const lic = state.adminLicenses.find((l) => l.id === id);
+  if (!lic) return;
+  const now = Date.now();
+  const base = lic.expiresAtMillis > now ? lic.expiresAtMillis : now;
+  const nextExp = base + addDays * 86_400_000;
+  await updateDoc(doc(state.db, 'licenses', id), {
+    expiresAt: Timestamp.fromMillis(nextExp),
+    status: 'ACTIVE',
+    updatedAt: serverTimestamp(),
+  });
+  showToast(`Extended ${lic.clinicName} by +${addDays} days`);
+}
+
+async function adminToggleBlock(id) {
+  const lic = state.adminLicenses.find((l) => l.id === id);
+  if (!lic) return;
+  const next = lic.status === 'BLOCKED' ? 'ACTIVE' : 'BLOCKED';
+  if (!confirm(`${next === 'BLOCKED' ? 'Block' : 'Unblock'} ${lic.clinicName}?`)) return;
+  await updateDoc(doc(state.db, 'licenses', id), {
+    status: next,
+    updatedAt: serverTimestamp(),
+  });
+  showToast(`${lic.clinicName} marked ${next}`);
+}
+
+async function adminResetDevice(id) {
+  const lic = state.adminLicenses.find((l) => l.id === id);
+  if (!lic) return;
+  if (!confirm(`Reset device lock for ${lic.clinicName}? They will be able to sign in on a new phone.`)) return;
+  await updateDoc(doc(state.db, 'licenses', id), {
+    boundDeviceId: '',
+    updatedAt: serverTimestamp(),
+  });
+  showToast(`Device lock cleared for ${lic.clinicName}`);
+}
+
+function openAdminLicenseModal(id) {
+  const lic = state.adminLicenses.find((l) => l.id === id);
+  if (!lic) return;
+  state.editingLicenseId = id;
+  $('adm-modal-title').textContent = `Edit · ${lic.clinicName}`;
+  $('adm-modal-sub').textContent = lic.email || lic.id;
+  $('adm-lic-notes').value = lic.notes || '';
+  $('adm-lic-maxdev').value = lic.maxDevices || 1;
+  $('admin-lic-modal').classList.remove('hidden');
+}
+
+async function saveAdminLicenseModal() {
+  const id = state.editingLicenseId;
+  if (!id) return;
+  const notes = ($('adm-lic-notes').value || '').trim().slice(0, 250);
+  const maxDevices = clampInt($('adm-lic-maxdev').value, 1, 20);
+  try {
+    await updateDoc(doc(state.db, 'licenses', id), {
+      notes,
+      maxDevices,
+      updatedAt: serverTimestamp(),
+    });
+    $('admin-lic-modal').classList.add('hidden');
+    showToast('License details updated');
+  } catch (err) {
+    reportError('Update license failed', err);
+  }
+}
+
+async function adminGenerateKey(e) {
+  e.preventDefault();
+  const label = ($('adm-key-label').value || '').trim().slice(0, 80);
+  const days = clampInt($('adm-key-days').value, 1, 3650);
+  const code = generateSecureCode();
+  try {
+    await setDoc(doc(state.db, 'license_codes', code), {
+      clinicLabel: label,
+      durationDays: days,
+      used: false,
+      usedByUid: '',
+      createdByUid: state.user.uid,
+      createdAt: serverTimestamp(),
+    });
+    state.adminGeneratedCode = code;
+    $('adm-generated-code').textContent = code;
+    $('adm-generated-banner').classList.remove('hidden');
+    $('adm-key-label').value = '';
+    showToast(`Generated key ${code} (${days} days)`);
+  } catch (err) {
+    reportError('Generate key failed', err);
+  }
+}
+
+async function adminDeleteKey(code) {
+  if (!confirm(`Delete license key ${code}?`)) return;
+  await deleteDoc(doc(state.db, 'license_codes', code));
+  showToast(`Deleted ${code}`);
+}
+
+async function adminPublishUpdate(e) {
+  e.preventDefault();
+  const code = clampInt($('adm-upd-code').value, 1, 100000);
+  const name = ($('adm-upd-name').value || '').trim().slice(0, 32) || '1.1';
+  const repo = ($('adm-upd-repo').value || '').trim().replace(/^https:\/\/github\.com\//i, '').replace(/\/+$/, '').slice(0, 120);
+  const url = ($('adm-upd-url').value || '').trim().slice(0, 500);
+  const notes = ($('adm-upd-notes').value || '').trim().slice(0, 400);
+  const force = $('adm-upd-force').checked;
+
+  if (!url && !repo) {
+    showToast('Enter either GitHub repo (owner/repo) or HTTPS APK URL');
+    return;
+  }
+  if (url && !url.startsWith('https://')) {
+    showToast('APK URL must start with https://');
+    return;
+  }
+  if (repo && !/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(repo)) {
+    showToast('GitHub repo must be in owner/repo format');
+    return;
+  }
+
+  try {
+    await setDoc(doc(state.db, 'app_config', 'latest'), {
+      latestVersionCode: code,
+      latestVersionName: name,
+      apkUrl: url,
+      githubRepo: repo,
+      releaseNotes: notes,
+      forceUpdate: force,
+      updatedByUid: state.user.uid,
+      updatedAt: serverTimestamp(),
+    });
+    showToast(`Published update v${name} (code ${code})`);
+  } catch (err) {
+    reportError('Publish update failed', err);
+  }
+}
+
+// Wire Admin Panel UI controls
+document.querySelectorAll('[data-admsub]').forEach((btn) => {
+  btn.onclick = () => {
+    state.adminSubTab = btn.dataset.admsub;
+    document.querySelectorAll('[data-admsub]').forEach((b) => b.classList.toggle('active', b === btn));
+    $('admsub-licenses').classList.toggle('hidden', state.adminSubTab !== 'licenses');
+    $('admsub-keys').classList.toggle('hidden', state.adminSubTab !== 'keys');
+    $('admsub-updates').classList.toggle('hidden', state.adminSubTab !== 'updates');
+  };
+});
+$('adm-search').oninput = renderAdminPanel;
+$('adm-filter').onchange = renderAdminPanel;
+$('adm-gen-key-form').onsubmit = adminGenerateKey;
+$('adm-copy-generated-btn').onclick = () => {
+  if (state.adminGeneratedCode) copyText(state.adminGeneratedCode, 'License key copied');
+};
+document.querySelectorAll('[data-keydays]').forEach((btn) => {
+  btn.onclick = () => { $('adm-key-days').value = btn.dataset.keydays; };
+});
+$('adm-update-form').onsubmit = adminPublishUpdate;
+$('adm-modal-cancel-btn').onclick = () => $('admin-lic-modal').classList.add('hidden');
+$('adm-modal-save-btn').onclick = saveAdminLicenseModal;
 
 initFirebase();
