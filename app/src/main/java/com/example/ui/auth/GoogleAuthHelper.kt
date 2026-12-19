@@ -113,8 +113,18 @@ object GoogleAuthHelper {
         } catch (e: CancellationException) {
             throw e
         } catch (e: GetCredentialCancellationException) {
-            Log.w(TAG, "Google Sign-In cancelled by user", e)
-            GoogleAuthResult.Cancelled
+            val rawMsg = (e.errorMessage?.toString() ?: e.message).orEmpty()
+            Log.w(TAG, "Google Sign-In cancelled/rejected: $rawMsg", e)
+            val isConfigError = rawMsg.contains("28444") ||
+                rawMsg.contains("developer console", ignoreCase = true) ||
+                rawMsg.contains("not set up", ignoreCase = true) ||
+                rawMsg.contains("unauthorized", ignoreCase = true) ||
+                rawMsg.contains("signature", ignoreCase = true)
+            if (isConfigError) {
+                GoogleAuthResult.Error("Sign-in configuration error: $rawMsg")
+            } else {
+                GoogleAuthResult.Cancelled
+            }
         } catch (e: NoCredentialException) {
             Log.w(TAG, "No Google account available", e)
             GoogleAuthResult.Error("No Google account found on this device. Please add one in Settings.")
